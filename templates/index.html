@@ -8,7 +8,7 @@
 <html lang="id">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>MikroTik REST API Dashboard</title>
   
   <!-- Google Fonts: Cinzel (Classic), Rajdhani & Inter (Sci-Fi / UI), JetBrains Mono (Telemetry) -->
@@ -126,7 +126,7 @@
         </div>
       </div>
 
-      <div class="navbar-center hide-on-mobile">
+      <div class="navbar-center">
         <div class="live-status-pill">
           <span class="pulse-dot"></span>
           <span id="conn-status-text">Terhubung via REST API</span>
@@ -136,7 +136,7 @@
 
       <div class="navbar-right">
         <!-- Refresh Interval Selector -->
-        <div class="refresh-control hide-on-mobile">
+        <div class="refresh-control">
           <i class="fa-solid fa-rotate text-muted"></i>
           <select id="select-refresh-rate" class="glass-select-sm" onchange="changeRefreshRate(this.value)">
             <option value="2000">Refresh 2s</option>
@@ -154,7 +154,7 @@
         <!-- User / Logout Dropdown -->
         <button class="glass-btn-sm btn-logout" onclick="handleLogout()" title="Keluar">
           <i class="fa-solid fa-right-from-bracket"></i>
-          <span class="hide-on-mobile">Logout</span>
+          <span>Logout</span>
         </button>
       </div>
     </header>
@@ -267,7 +267,7 @@
           <!-- Middle Row: Live Traffic Graph & Hardware Info -->
           <div class="dashboard-grid mt-4">
             <!-- Real-time Traffic Graph Card -->
-            <div class="glass-card chart-card flex-2">
+            <div class="glass-card chart-card">
               <div class="card-header">
                 <div>
                   <h3 class="card-title"><i class="fa-solid fa-chart-area text-cyan"></i> Real-time Traffic Bandwidth</h3>
@@ -285,7 +285,7 @@
             </div>
 
             <!-- System Hardware Specs Card -->
-            <div class="glass-card info-card flex-1">
+            <div class="glass-card info-card">
               <div class="card-header">
                 <h3 class="card-title"><i class="fa-solid fa-server text-purple"></i> Spesifikasi Router</h3>
               </div>
@@ -327,7 +327,7 @@
               </button>
             </div>
             <div class="table-responsive">
-              <table class="glass-table">
+              <table class="glass-table wide-table">
                 <thead>
                   <tr>
                     <th>Status</th>
@@ -410,7 +410,7 @@
                 </div>
               </div>
               <div class="table-responsive">
-                <table class="glass-table" id="table-connections">
+                <table class="glass-table med-table" id="table-connections">
                   <thead>
                     <tr>
                       <th>Protokol</th>
@@ -444,7 +444,7 @@
                 </button>
               </div>
               <div class="table-responsive">
-                <table class="glass-table">
+                <table class="glass-table wide-table">
                   <thead>
                     <tr>
                       <th>Status</th>
@@ -524,7 +524,7 @@
                 </button>
               </div>
               <div class="table-responsive">
-                <table class="glass-table">
+                <table class="glass-table med-table">
                   <thead>
                     <tr>
                       <th>Status</th>
@@ -551,11 +551,11 @@
               <div class="card-header">
                 <div>
                   <h3 class="card-title"><i class="fa-solid fa-network-wired text-purple"></i> Kontrol Interface</h3>
-                  <p class="card-subtitle">Aktifkan atau nonaktifkan port interface</p>
+                  <p class="card-subtitle">Aktifkan, nonaktifkan, dan konfigurasikan parameter interface</p>
                 </div>
               </div>
               <div class="table-responsive">
-                <table class="glass-table">
+                <table class="glass-table wide-table">
                   <thead>
                     <tr>
                       <th>Status</th>
@@ -564,7 +564,7 @@
                       <th>MAC Address</th>
                       <th>MTU</th>
                       <th>Komentar</th>
-                      <th>Aksi Saklar</th>
+                      <th>Aksi</th>
                     </tr>
                   </thead>
                   <tbody id="tbody-config-iface">
@@ -583,6 +583,9 @@
               <div class="glass-card">
                 <div class="card-header">
                   <h3 class="card-title"><i class="fa-solid fa-server text-cyan"></i> DHCP Server</h3>
+                  <button class="glass-btn-sm" onclick="openModal('modal-add-dhcp-server')">
+                    <i class="fa-solid fa-plus"></i> Tambah Server
+                  </button>
                 </div>
                 <div class="table-responsive">
                   <table class="glass-table">
@@ -592,10 +595,11 @@
                         <th>Interface</th>
                         <th>Address Pool</th>
                         <th>Lease Time</th>
+                        <th>Aksi</th>
                       </tr>
                     </thead>
                     <tbody id="tbody-config-dhcp-servers">
-                      <tr><td colspan="4" class="text-center text-muted">Memuat...</td></tr>
+                      <tr><td colspan="5" class="text-center text-muted">Memuat...</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -609,7 +613,7 @@
                   </button>
                 </div>
                 <div class="table-responsive">
-                  <table class="glass-table">
+                  <table class="glass-table compact-table">
                     <thead>
                       <tr>
                         <th>Nama Pool</th>
@@ -626,44 +630,78 @@
             </div>
           </div>
 
-          <!-- Config 4: DNS Settings -->
+          <!-- Config 4: DNS Settings & Static DNS Records -->
           <div id="cfg-dns" class="config-pane">
-            <div class="glass-card max-w-xl mx-auto">
-              <div class="card-header">
-                <h3 class="card-title"><i class="fa-solid fa-globe text-cyan"></i> Konfigurasi DNS Server</h3>
+            <div class="grid-2col">
+              <div class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h3 class="card-title"><i class="fa-solid fa-globe text-cyan"></i> Konfigurasi DNS Server</h3>
+                    <p class="card-subtitle">Pengaturan DNS Resolver & Cache</p>
+                  </div>
+                </div>
+                <form id="form-dns" class="glass-form" onsubmit="handleUpdateDns(event)">
+                  <div class="form-group">
+                    <label for="dns-servers"><i class="fa-solid fa-server"></i> DNS Servers (Pisahkan dengan koma)</label>
+                    <input type="text" id="dns-servers" class="glass-input" placeholder="contoh: 1.1.1.1, 8.8.8.8">
+                    <small class="help-text">Gunakan DNS publik seperti Cloudflare (1.1.1.1) atau Google (8.8.8.8)</small>
+                  </div>
+
+                  <div class="form-group">
+                    <label for="dns-dynamic" class="text-muted"><i class="fa-solid fa-satellite-dish"></i> Dynamic Servers (dari ISP / DHCP Client)</label>
+                    <input type="text" id="dns-dynamic" class="glass-input" readonly disabled>
+                  </div>
+
+                  <div class="form-group">
+                    <div class="toggle-wrapper">
+                      <input type="checkbox" id="dns-allow-remote" class="toggle-checkbox" checked>
+                      <label for="dns-allow-remote" class="toggle-label">Allow Remote Requests (DNS Cache MikroTik)</label>
+                    </div>
+                  </div>
+
+                  <div class="form-row">
+                    <div class="stat-badge flex-1">
+                      <span class="text-muted">Cache Size:</span> <span id="dns-cache-size" class="font-mono">-</span>
+                    </div>
+                    <div class="stat-badge flex-1">
+                      <span class="text-muted">Cache Used:</span> <span id="dns-cache-used" class="font-mono">-</span>
+                    </div>
+                  </div>
+
+                  <button type="submit" class="glass-btn btn-primary mt-4">
+                    <i class="fa-solid fa-floppy-disk"></i> Simpan Pengaturan DNS
+                  </button>
+                </form>
               </div>
-              <form id="form-dns" class="glass-form" onsubmit="handleUpdateDns(event)">
-                <div class="form-group">
-                  <label for="dns-servers"><i class="fa-solid fa-server"></i> DNS Servers (Pisahkan dengan koma)</label>
-                  <input type="text" id="dns-servers" class="glass-input" placeholder="contoh: 1.1.1.1, 8.8.8.8">
-                  <small class="help-text">Gunakan DNS publik seperti Cloudflare (1.1.1.1) atau Google (8.8.8.8)</small>
-                </div>
 
-                <div class="form-group">
-                  <label for="dns-dynamic" class="text-muted"><i class="fa-solid fa-satellite-dish"></i> Dynamic Servers (dari ISP / DHCP Client)</label>
-                  <input type="text" id="dns-dynamic" class="glass-input" readonly disabled>
-                </div>
-
-                <div class="form-group">
-                  <div class="toggle-wrapper">
-                    <input type="checkbox" id="dns-allow-remote" class="toggle-checkbox" checked>
-                    <label for="dns-allow-remote" class="toggle-label">Allow Remote Requests (Router bertindak sebagai DNS Cache)</label>
+              <!-- Static DNS Records (Domain Mapping) -->
+              <div class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h3 class="card-title"><i class="fa-solid fa-book-atlas text-purple"></i> DNS Static (Domain Mapping)</h3>
+                    <p class="card-subtitle">Petakan nama domain lokal ke IP router/server</p>
                   </div>
+                  <button class="glass-btn-sm" onclick="openModal('modal-add-dns-static')">
+                    <i class="fa-solid fa-plus"></i> Tambah Domain Static
+                  </button>
                 </div>
-
-                <div class="form-row">
-                  <div class="stat-badge flex-1">
-                    <span class="text-muted">Cache Size:</span> <span id="dns-cache-size" class="font-mono">-</span>
-                  </div>
-                  <div class="stat-badge flex-1">
-                    <span class="text-muted">Cache Used:</span> <span id="dns-cache-used" class="font-mono">-</span>
-                  </div>
+                <div class="table-responsive">
+                  <table class="glass-table">
+                    <thead>
+                      <tr>
+                        <th>Domain / Host</th>
+                        <th>IP Address Tujuan</th>
+                        <th>TTL</th>
+                        <th>Komentar</th>
+                        <th>Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tbody-config-dns-static">
+                      <tr><td colspan="5" class="text-center text-muted">Memuat DNS Static...</td></tr>
+                    </tbody>
+                  </table>
                 </div>
-
-                <button type="submit" class="glass-btn btn-primary mt-4">
-                  <i class="fa-solid fa-floppy-disk"></i> Simpan Pengaturan DNS
-                </button>
-              </form>
+              </div>
             </div>
           </div>
 
@@ -681,7 +719,7 @@
                 </button>
               </div>
               <div class="table-responsive">
-                <table class="glass-table">
+                <table class="glass-table wide-table">
                   <thead>
                     <tr>
                       <th>Chain</th>
@@ -712,7 +750,7 @@
                 </button>
               </div>
               <div class="table-responsive">
-                <table class="glass-table">
+                <table class="glass-table wide-table">
                   <thead>
                     <tr>
                       <th>Chain</th>
@@ -779,7 +817,7 @@
                 </div>
               </div>
               <div class="table-responsive">
-                <table class="glass-table">
+                <table class="glass-table med-table">
                   <thead>
                     <tr>
                       <th>User</th>
@@ -787,10 +825,11 @@
                       <th>MAC Address</th>
                       <th>Uptime</th>
                       <th>Bytes In/Out</th>
+                      <th>Aksi</th>
                     </tr>
                   </thead>
                   <tbody id="tbody-hotspot-active">
-                    <tr><td colspan="5" class="text-center text-muted">Memuat data hotspot...</td></tr>
+                    <tr><td colspan="6" class="text-center text-muted">Memuat data hotspot...</td></tr>
                   </tbody>
                 </table>
               </div>
@@ -1281,6 +1320,166 @@
         <div class="modal-footer">
           <button type="button" class="glass-btn btn-secondary" onclick="closeModal('modal-edit-hotspot-user')">Batal</button>
           <button type="submit" class="glass-btn btn-primary"><i class="fa-solid fa-check"></i> Simpan Perubahan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Edit Interface -->
+  <div id="modal-edit-iface" class="modal-overlay hidden">
+    <div class="glass-card modal-card">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-pen-to-square text-cyan"></i> Edit Konfigurasi Interface</h3>
+        <button class="btn-close" onclick="closeModal('modal-edit-iface')">&times;</button>
+      </div>
+      <form id="form-edit-iface" class="glass-form" onsubmit="submitEditInterface(event)">
+        <input type="hidden" id="edit-iface-id">
+        <div class="form-group">
+          <label for="edit-iface-name">Nama Interface</label>
+          <input type="text" id="edit-iface-name" class="glass-input" readonly disabled>
+        </div>
+        <div class="form-group">
+          <label for="edit-iface-mtu">MTU (Maximum Transmission Unit)</label>
+          <input type="number" id="edit-iface-mtu" class="glass-input" placeholder="1500" value="1500" required>
+        </div>
+        <div class="form-group">
+          <label for="edit-iface-comment">Komentar / Deskripsi Port</label>
+          <input type="text" id="edit-iface-comment" class="glass-input" placeholder="contoh: Uplink ISP Fiber">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="glass-btn btn-secondary" onclick="closeModal('modal-edit-iface')">Batal</button>
+          <button type="submit" class="glass-btn btn-primary"><i class="fa-solid fa-check"></i> Simpan Interface</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Tambah DHCP Server -->
+  <div id="modal-add-dhcp-server" class="modal-overlay hidden">
+    <div class="glass-card modal-card">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-plus text-cyan"></i> Tambah DHCP Server</h3>
+        <button class="btn-close" onclick="closeModal('modal-add-dhcp-server')">&times;</button>
+      </div>
+      <form id="form-add-dhcp-server" class="glass-form" onsubmit="submitAddDhcpServer(event)">
+        <div class="form-group">
+          <label for="add-dhcp-name">Nama Server</label>
+          <input type="text" id="add-dhcp-name" class="glass-input" placeholder="contoh: dhcp-lan" required>
+        </div>
+        <div class="form-group">
+          <label for="add-dhcp-interface">Interface</label>
+          <input type="text" id="add-dhcp-interface" class="glass-input" placeholder="contoh: ether2-lan" required>
+        </div>
+        <div class="form-group">
+          <label for="add-dhcp-pool">Address Pool</label>
+          <input type="text" id="add-dhcp-pool" class="glass-input" placeholder="contoh: pool-lan" required>
+        </div>
+        <div class="form-group">
+          <label for="add-dhcp-leasetime">Lease Time</label>
+          <input type="text" id="add-dhcp-leasetime" class="glass-input" placeholder="10m, 1h, 1d" value="10m">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="glass-btn btn-secondary" onclick="closeModal('modal-add-dhcp-server')">Batal</button>
+          <button type="submit" class="glass-btn btn-primary"><i class="fa-solid fa-plus"></i> Tambah Server</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Edit DHCP Server -->
+  <div id="modal-edit-dhcp-server" class="modal-overlay hidden">
+    <div class="glass-card modal-card">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-pen-to-square text-cyan"></i> Edit DHCP Server</h3>
+        <button class="btn-close" onclick="closeModal('modal-edit-dhcp-server')">&times;</button>
+      </div>
+      <form id="form-edit-dhcp-server" class="glass-form" onsubmit="submitEditDhcpServer(event)">
+        <input type="hidden" id="edit-dhcp-id">
+        <div class="form-group">
+          <label for="edit-dhcp-name">Nama Server</label>
+          <input type="text" id="edit-dhcp-name" class="glass-input" required>
+        </div>
+        <div class="form-group">
+          <label for="edit-dhcp-interface">Interface</label>
+          <input type="text" id="edit-dhcp-interface" class="glass-input" required>
+        </div>
+        <div class="form-group">
+          <label for="edit-dhcp-pool">Address Pool</label>
+          <input type="text" id="edit-dhcp-pool" class="glass-input" required>
+        </div>
+        <div class="form-group">
+          <label for="edit-dhcp-leasetime">Lease Time</label>
+          <input type="text" id="edit-dhcp-leasetime" class="glass-input" value="10m">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="glass-btn btn-secondary" onclick="closeModal('modal-edit-dhcp-server')">Batal</button>
+          <button type="submit" class="glass-btn btn-primary"><i class="fa-solid fa-check"></i> Simpan Perubahan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Tambah DNS Static (Domain Mapping) -->
+  <div id="modal-add-dns-static" class="modal-overlay hidden">
+    <div class="glass-card modal-card">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-plus text-purple"></i> Tambah DNS Static Record</h3>
+        <button class="btn-close" onclick="closeModal('modal-add-dns-static')">&times;</button>
+      </div>
+      <form id="form-add-dns-static" class="glass-form" onsubmit="submitAddDnsStatic(event)">
+        <div class="form-group">
+          <label for="add-dns-name">Nama Domain / Host</label>
+          <input type="text" id="add-dns-name" class="glass-input" placeholder="contoh: dashboard.lab atau router.lan" required>
+          <small class="help-text">Nama domain lokal yang akan dipetakan</small>
+        </div>
+        <div class="form-group">
+          <label for="add-dns-address">IP Address Tujuan</label>
+          <input type="text" id="add-dns-address" class="glass-input" placeholder="contoh: 192.168.88.1" required>
+        </div>
+        <div class="form-group">
+          <label for="add-dns-ttl">TTL (Time to Live)</label>
+          <input type="text" id="add-dns-ttl" class="glass-input" placeholder="1d" value="1d">
+        </div>
+        <div class="form-group">
+          <label for="add-dns-comment">Komentar</label>
+          <input type="text" id="add-dns-comment" class="glass-input" placeholder="Host lokal Dashboard TR">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="glass-btn btn-secondary" onclick="closeModal('modal-add-dns-static')">Batal</button>
+          <button type="submit" class="glass-btn btn-primary"><i class="fa-solid fa-plus"></i> Tambah Record</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Edit DNS Static -->
+  <div id="modal-edit-dns-static" class="modal-overlay hidden">
+    <div class="glass-card modal-card">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-pen-to-square text-purple"></i> Edit DNS Static Record</h3>
+        <button class="btn-close" onclick="closeModal('modal-edit-dns-static')">&times;</button>
+      </div>
+      <form id="form-edit-dns-static" class="glass-form" onsubmit="submitEditDnsStatic(event)">
+        <input type="hidden" id="edit-dns-id">
+        <div class="form-group">
+          <label for="edit-dns-name">Nama Domain / Host</label>
+          <input type="text" id="edit-dns-name" class="glass-input" required>
+        </div>
+        <div class="form-group">
+          <label for="edit-dns-address">IP Address Tujuan</label>
+          <input type="text" id="edit-dns-address" class="glass-input" required>
+        </div>
+        <div class="form-group">
+          <label for="edit-dns-ttl">TTL</label>
+          <input type="text" id="edit-dns-ttl" class="glass-input" value="1d">
+        </div>
+        <div class="form-group">
+          <label for="edit-dns-comment">Komentar</label>
+          <input type="text" id="edit-dns-comment" class="glass-input">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="glass-btn btn-secondary" onclick="closeModal('modal-edit-dns-static')">Batal</button>
+          <button type="submit" class="glass-btn btn-primary"><i class="fa-solid fa-check"></i> Simpan Record</button>
         </div>
       </form>
     </div>

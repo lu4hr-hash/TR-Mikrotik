@@ -54,6 +54,20 @@ function setupEventListeners() {
       if (e.target === modal) modal.classList.add('hidden');
     });
   });
+
+  // Sinkronkan tinggi navbar aktual agar posisi sticky sidebar tetap akurat saat wrap
+  const navbarEl = document.querySelector('.glass-navbar');
+  if (navbarEl && typeof ResizeObserver !== 'undefined') {
+    const updateNavbarVar = () => {
+      const h = Math.ceil(navbarEl.getBoundingClientRect().height);
+      if (h > 0) {
+        document.documentElement.style.setProperty('--navbar-height', `${h}px`);
+      }
+    };
+    updateNavbarVar();
+    const ro = new ResizeObserver(updateNavbarVar);
+    ro.observe(navbarEl);
+  }
 }
 
 // ==================== AUTHENTICATION & SESSION ====================
@@ -177,6 +191,16 @@ function showAppView() {
   }, 100);
 }
 
+// Window resize handler agar grafik selalu menyesuaikan ukuran container
+let resizeTimer = null;
+window.addEventListener('resize', () => {
+  clearTimeout(resizeTimer);
+  resizeTimer = setTimeout(() => {
+    if (AppState.trafficChart) AppState.trafficChart.resize();
+    if (AppState.resourceChart) AppState.resourceChart.resize();
+  }, 100);
+});
+
 // ==================== NAVIGATION TABS & DRAWER ====================
 
 function switchTab(tabId, subTarget = null) {
@@ -201,6 +225,15 @@ function switchTab(tabId, subTarget = null) {
 
   // Close mobile sidebar if open
   closeSidebar();
+
+  // Resize Chart.js saat berpindah kembali ke tab yang memuat grafik
+  setTimeout(() => {
+    if (tabId === 'tab-dashboard' && AppState.trafficChart) {
+      AppState.trafficChart.resize();
+    } else if (tabId === 'tab-monitoring' && AppState.currentSubTab === 'mon-resources' && AppState.resourceChart) {
+      AppState.resourceChart.resize();
+    }
+  }, 50);
 
   // If subtarget provided (e.g. from shortcut button)
   if (subTarget && tabId === 'tab-config') {
@@ -697,8 +730,16 @@ async function pollConfigTab() {
       }
       break;
     case 'cfg-dns':
-      const dns = await API.getDns();
-      renderDnsConfig(dns.dns || {});
+      try {
+        const [dnsRes, staticRes] = await Promise.all([
+          API.getDns(),
+          API.getDnsStatic()
+        ]);
+        renderDnsConfig(dnsRes.dns || {});
+        renderDnsStatic(staticRes.records || []);
+      } catch (err) {
+        console.error('Error loading DNS config:', err);
+      }
       break;
     case 'cfg-firewall':
       const filters = await API.getFirewallFilters();
@@ -775,9 +816,12 @@ function renderConfigInterfaces(interfaces) {
         <td><span class="font-mono">${escapeHtml(i['mac-address'] || '-')}</span></td>
         <td><span class="font-mono">${escapeHtml(i.mtu || '1500')}</span></td>
         <td><span class="text-muted">${escapeHtml(i.comment || '-')}</span></td>
-        <td>
-          <button class="glass-btn-sm ${isDisabled ? 'btn-primary' : 'btn-danger'}" onclick="toggleInterface('${escapeHtml(i['.id'])}', ${!isDisabled})">
-            <i class="fa-solid fa-power-off"></i> ${isDisabled ? 'Aktifkan' : 'Nonaktifkan'}
+        <td class="action-cell">
+          <button class="glass-btn-sm ${isDisabled ? 'btn-primary' : 'btn-danger'}" title="${isDisabled ? 'Aktifkan' : 'Nonaktifkan'}" onclick="toggleInterface('${escapeHtml(i['.id'])}', ${!isDisabled})">
+            <i class="fa-solid fa-power-off"></i>
+          </button>
+          <button class="glass-btn-sm" title="Edit Interface" onclick="openEditInterfaceModal('${escapeHtml(i['.id'])}', '${escapeHtml(i.name)}', '${escapeHtml(i.mtu || 1500)}', '${escapeHtml(i.comment || '')}')">
+            <i class="fa-solid fa-pen-to-square"></i>
           </button>
         </td>
       </tr>
@@ -791,7 +835,7 @@ function renderDhcpServers(servers) {
   if (!tbody) return;
 
   if (!servers || servers.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="4" class="text-center text-muted">Belum ada DHCP Server aktif</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted">Belum ada DHCP Server aktif</td></tr>`;
     return;
   }
 
@@ -803,6 +847,14 @@ function renderDhcpServers(servers) {
         <td><span class="badge-version">${escapeHtml(s.interface || '-')}</span></td>
         <td><span class="font-mono text-purple">${escapeHtml(s['address-pool'] || '-')}</span></td>
         <td><span class="font-mono text-dim">${escapeHtml(s['lease-time'] || '10m')}</span></td>
+        <td class="action-cell">
+          <button class="glass-btn-sm" title="Edit Server" onclick="openEditDhcpServerModal('${escapeHtml(s['.id'])}', '${escapeHtml(s.name)}', '${escapeHtml(s.interface)}', '${escapeHtml(s['address-pool'])}', '${escapeHtml(s['lease-time'] || '10m')}')">
+            <i class="fa-solid fa-pen-to-square"></i>
+          </button>
+          <button class="glass-btn-sm btn-danger" title="Hapus Server" onclick="deleteDhcpServer('${escapeHtml(s['.id'])}')">
+            <i class="fa-solid fa-trash"></i>
+          </button>
+        </td>
       </tr>
     `;
   });
@@ -848,6 +900,37 @@ function renderDnsConfig(dns) {
   document.getElementById('dns-allow-remote').checked = (dns['allow-remote-requests'] === 'yes' || dns['allow-remote-requests'] === true);
   document.getElementById('dns-cache-size').textContent = dns['cache-size'] || '-';
   document.getElementById('dns-cache-used').textContent = dns['cache-used'] || '-';
+}
+
+function renderDnsStatic(records) {
+  const tbody = document.getElementById('tbody-config-dns-static');
+  if (!tbody) return;
+
+  if (!records || records.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="5" class="text-center text-muted">Belum ada entri DNS Static</td></tr>`;
+    return;
+  }
+
+  let html = '';
+  records.forEach(r => {
+    html += `
+      <tr>
+        <td><span class="font-mono font-bold text-cyan">${escapeHtml(r.name)}</span></td>
+        <td><span class="font-mono text-purple">${escapeHtml(r.address)}</span></td>
+        <td><span class="font-mono text-dim">${escapeHtml(r.ttl || '1d')}</span></td>
+        <td><span class="text-muted">${escapeHtml(r.comment || '-')}</span></td>
+        <td class="action-cell">
+          <button class="glass-btn-sm" title="Edit DNS Static" onclick="openEditDnsStaticModal('${escapeHtml(r['.id'])}', '${escapeHtml(r.name)}', '${escapeHtml(r.address)}', '${escapeHtml(r.ttl || '1d')}', '${escapeHtml(r.comment || '')}')">
+            <i class="fa-solid fa-pen-to-square"></i>
+          </button>
+          <button class="glass-btn-sm btn-danger" title="Hapus DNS Static" onclick="deleteDnsStatic('${escapeHtml(r['.id'])}')">
+            <i class="fa-solid fa-trash"></i>
+          </button>
+        </td>
+      </tr>
+    `;
+  });
+  tbody.innerHTML = html;
 }
 
 function renderFirewallRules(filters, nats) {
@@ -926,7 +1009,7 @@ async function pollHotspotTab() {
     const tbodyActive = document.getElementById('tbody-hotspot-active');
     const active = activeData.active || [];
     if (active.length === 0) {
-      tbodyActive.innerHTML = `<tr><td colspan="5" class="text-center text-muted">Tidak ada user hotspot yang sedang login</td></tr>`;
+      tbodyActive.innerHTML = `<tr><td colspan="6" class="text-center text-muted">Tidak ada user hotspot yang sedang login</td></tr>`;
     } else {
       let html = '';
       active.forEach(a => {
@@ -937,6 +1020,11 @@ async function pollHotspotTab() {
             <td><span class="font-mono text-muted">${escapeHtml(a['mac-address'] || '-')}</span></td>
             <td><span class="font-mono">${escapeHtml(a.uptime || '-')}</span></td>
             <td><span class="font-mono text-dim">${formatBytes(parseInt(a['bytes-in'] || 0, 10))} / ${formatBytes(parseInt(a['bytes-out'] || 0, 10))}</span></td>
+            <td class="action-cell">
+              <button class="glass-btn-sm btn-danger" title="Putuskan Sesi (Kick)" onclick="kickHotspotActive('${escapeHtml(a['.id'])}')">
+                <i class="fa-solid fa-user-xmark"></i> Putuskan
+              </button>
+            </td>
           </tr>
         `;
       });
@@ -1344,6 +1432,165 @@ async function deleteHotspotUser(id) {
     triggerManualRefresh();
   } catch (err) {
     showToast(err.message || 'Gagal menghapus user', 'error');
+  }
+}
+
+// --- Hotspot Active Session Kick ---
+async function kickHotspotActive(id) {
+  if (!confirm('Putuskan sesi aktif user hotspot ini?')) return;
+  try {
+    await API.kickHotspotActive(id);
+    showToast('Sesi hotspot berhasil diputuskan!', 'success');
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal memutuskan sesi hotspot', 'error');
+  }
+}
+
+// --- Interface Edit ---
+function openEditInterfaceModal(id, name, mtu, comment) {
+  document.getElementById('edit-iface-id').value = id;
+  document.getElementById('edit-iface-name').value = name;
+  document.getElementById('edit-iface-mtu').value = mtu || 1500;
+  document.getElementById('edit-iface-comment').value = (comment === '-' ? '' : comment) || '';
+  openModal('modal-edit-iface');
+}
+
+async function submitEditInterface(e) {
+  e.preventDefault();
+  const id = document.getElementById('edit-iface-id').value;
+  const mtu = parseInt(document.getElementById('edit-iface-mtu').value, 10);
+  const comment = document.getElementById('edit-iface-comment').value.trim();
+
+  try {
+    await API.updateInterface(id, { mtu, comment });
+    showToast('Konfigurasi interface berhasil diperbarui!', 'success');
+    closeModal('modal-edit-iface');
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal memperbarui interface', 'error');
+  }
+}
+
+// --- DHCP Servers CRUD ---
+async function submitAddDhcpServer(e) {
+  e.preventDefault();
+  const payload = {
+    name: document.getElementById('add-dhcp-name').value.trim(),
+    interface: document.getElementById('add-dhcp-interface').value.trim(),
+    address_pool: document.getElementById('add-dhcp-pool').value.trim(),
+    lease_time: document.getElementById('add-dhcp-leasetime').value.trim() || '10m'
+  };
+
+  try {
+    await API.addDhcpServer(payload);
+    showToast(`DHCP Server '${payload.name}' berhasil ditambahkan!`, 'success');
+    closeModal('modal-add-dhcp-server');
+    document.getElementById('form-add-dhcp-server').reset();
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal menambahkan DHCP Server', 'error');
+  }
+}
+
+function openEditDhcpServerModal(id, name, iface, pool, leasetime) {
+  document.getElementById('edit-dhcp-id').value = id;
+  document.getElementById('edit-dhcp-name').value = name;
+  document.getElementById('edit-dhcp-interface').value = iface;
+  document.getElementById('edit-dhcp-pool').value = pool;
+  document.getElementById('edit-dhcp-leasetime').value = leasetime || '10m';
+  openModal('modal-edit-dhcp-server');
+}
+
+async function submitEditDhcpServer(e) {
+  e.preventDefault();
+  const id = document.getElementById('edit-dhcp-id').value;
+  const payload = {
+    name: document.getElementById('edit-dhcp-name').value.trim(),
+    interface: document.getElementById('edit-dhcp-interface').value.trim(),
+    address_pool: document.getElementById('edit-dhcp-pool').value.trim(),
+    lease_time: document.getElementById('edit-dhcp-leasetime').value.trim() || '10m'
+  };
+
+  try {
+    await API.updateDhcpServer(id, payload);
+    showToast(`DHCP Server '${payload.name}' berhasil diperbarui!`, 'success');
+    closeModal('modal-edit-dhcp-server');
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal memperbarui DHCP Server', 'error');
+  }
+}
+
+async function deleteDhcpServer(id) {
+  if (!confirm('Hapus DHCP Server ini?')) return;
+  try {
+    await API.deleteDhcpServer(id);
+    showToast('DHCP Server berhasil dihapus!', 'success');
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal menghapus DHCP Server', 'error');
+  }
+}
+
+// --- DNS Static Records (Domain Mapping) CRUD ---
+async function submitAddDnsStatic(e) {
+  e.preventDefault();
+  const payload = {
+    name: document.getElementById('add-dns-name').value.trim(),
+    address: document.getElementById('add-dns-address').value.trim(),
+    ttl: document.getElementById('add-dns-ttl').value.trim() || '1d',
+    comment: document.getElementById('add-dns-comment').value.trim()
+  };
+
+  try {
+    await API.addDnsStatic(payload);
+    showToast(`DNS Static '${payload.name}' -> ${payload.address} berhasil ditambahkan!`, 'success');
+    closeModal('modal-add-dns-static');
+    document.getElementById('form-add-dns-static').reset();
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal menambahkan DNS Static', 'error');
+  }
+}
+
+function openEditDnsStaticModal(id, name, address, ttl, comment) {
+  document.getElementById('edit-dns-id').value = id;
+  document.getElementById('edit-dns-name').value = name;
+  document.getElementById('edit-dns-address').value = address;
+  document.getElementById('edit-dns-ttl').value = ttl || '1d';
+  document.getElementById('edit-dns-comment').value = (comment === '-' ? '' : comment) || '';
+  openModal('modal-edit-dns-static');
+}
+
+async function submitEditDnsStatic(e) {
+  e.preventDefault();
+  const id = document.getElementById('edit-dns-id').value;
+  const payload = {
+    name: document.getElementById('edit-dns-name').value.trim(),
+    address: document.getElementById('edit-dns-address').value.trim(),
+    ttl: document.getElementById('edit-dns-ttl').value.trim() || '1d',
+    comment: document.getElementById('edit-dns-comment').value.trim()
+  };
+
+  try {
+    await API.updateDnsStatic(id, payload);
+    showToast(`DNS Static '${payload.name}' berhasil diperbarui!`, 'success');
+    closeModal('modal-edit-dns-static');
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal memperbarui DNS Static', 'error');
+  }
+}
+
+async function deleteDnsStatic(id) {
+  if (!confirm('Hapus entri DNS Static ini?')) return;
+  try {
+    await API.deleteDnsStatic(id);
+    showToast('DNS Static record berhasil dihapus!', 'success');
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal menghapus DNS Static', 'error');
   }
 }
 

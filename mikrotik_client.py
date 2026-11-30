@@ -8,16 +8,26 @@ import time
 import random
 import requests
 import urllib3
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Union
 
-# Nonaktifkan warning SSL self-signed certificate khas MikroTik di lab
+# Nonaktifkan warning SSL self-signed certificate khas MikroTik di lingkungan lab
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 
 
 class MikrotikRestClient:
     """
-    Client untuk berinteraksi dengan MikroTik RouterOS v7 via REST API.
-    Mendukung koneksi langsung (HTTP/HTTPS) dan Mode Simulasi/Demo untuk pengujian lab.
+    Client resmi berstandar RouterOS v7 REST API.
+    Mendukung koneksi langsung (HTTP/HTTPS) dan Mode Simulasi/Demo untuk pengujian & presentasi TR.
+    Menyediakan operasi CRUD lengkap (Create, Read, Update, Delete) di semua fitur:
+    - System: Resource, Identity, RouterBOARD, Reboot
+    - Interfaces: List, State Toggle, Edit MTU & Comment
+    - IP Addresses: Full CRUD
+    - DHCP Servers & Static Leases: Full CRUD
+    - IP Pools: Full CRUD
+    - DNS Settings & DNS Static Records: Full CRUD
+    - Firewall: Filter Rules & NAT Rules Full CRUD
+    - Hotspot: Users Full CRUD, Active Sessions & Disconnect/Kick, Profiles
+    - Realtime Monitoring: Traffic Rx/Tx, CPU/RAM telemetry, Connections, Logs
     """
 
     def __init__(
@@ -48,12 +58,94 @@ class MikrotikRestClient:
             {"Content-Type": "application/json", "Accept": "application/json"}
         )
 
-        # State untuk mode demo
         if self.demo_mode:
             self._init_mock_data()
 
+    # ==================== UNIFIED REST REQUEST DISPATCHER ====================
+
+    def _request(
+        self,
+        method: str,
+        endpoint: str,
+        json_data: Optional[Dict[str, Any]] = None,
+        params: Optional[Dict[str, Any]] = None,
+    ) -> Dict[str, Any]:
+        """
+        Wrapper terpadu untuk mengeksekusi request ke RouterOS v7 REST API.
+        Mendukung parsing pesan error JSON khas RouterOS (detail, message, error).
+        """
+        if self.demo_mode:
+            return {"success": True}
+
+        url = f"{self.base_url}/{endpoint.lstrip('/')}"
+        method = method.upper()
+
+        try:
+            res = self.session.request(
+                method=method,
+                url=url,
+                json=json_data,
+                params=params,
+                timeout=self.timeout,
+            )
+
+            # Jika PUT ditolak 405 (Method Not Allowed), coba fallback ke POST (beberapa build v7)
+            if method == "PUT" and res.status_code == 405:
+                res = self.session.post(url=url, json=json_data, params=params, timeout=self.timeout)
+
+            # RouterOS v7 mengembalikan 200, 201 (Created), atau 204 (No Content) untuk sukses
+            if res.status_code in (200, 201, 204):
+                try:
+                    payload = res.json() if res.text.strip() else {}
+                except Exception:
+                    payload = {"raw": res.text}
+                return {"success": True, "status_code": res.status_code, "data": payload}
+
+            # Parsing error dari RouterOS v7
+            error_msg = f"HTTP {res.status_code}"
+            try:
+                err_json = res.json()
+                error_msg = (
+                    err_json.get("detail")
+                    or err_json.get("message")
+                    or err_json.get("error")
+                    or res.text[:160]
+                )
+            except Exception:
+                if res.text.strip():
+                    error_msg = res.text[:160]
+
+            return {
+                "success": False,
+                "status_code": res.status_code,
+                "error": error_msg,
+            }
+
+        except requests.exceptions.SSLError as e:
+            return {
+                "success": False,
+                "status_code": 0,
+                "error": f"Kesalahan SSL: Periksa port HTTPS atau nonaktifkan SSL jika menggunakan HTTP. ({e})",
+            }
+        except requests.exceptions.ConnectionError:
+            return {
+                "success": False,
+                "status_code": 0,
+                "error": f"Tidak dapat terhubung ke {self.host}:{self.port}. Pastikan IP router dan port benar serta satu jaringan.",
+            }
+        except requests.exceptions.Timeout:
+            return {
+                "success": False,
+                "status_code": 0,
+                "error": f"Koneksi timeout ({self.timeout}s). Router MikroTik tidak merespon.",
+            }
+        except Exception as e:
+            return {"success": False, "status_code": 0, "error": str(e)}
+
+    # ==================== TEST & AUTHENTICATION ====================
+
     def test_connection(self) -> Dict[str, Any]:
-        """Uji konektivitas ke MikroTik REST API"""
+        """Uji konektivitas ke MikroTik RouterOS v7 REST API"""
         if self.demo_mode:
             return {
                 "success": True,
@@ -63,110 +155,97 @@ class MikrotikRestClient:
                 "board": "RB4011iGS+5HacQ2HnD-IN",
             }
 
-        try:
-            res = self.session.get(f"{self.base_url}/system/resource", timeout=self.timeout)
-            if res.status_code == 200:
-                data = res.json()
-                identity = self.get_identity().get("name", "MikroTik")
-                return {
-                    "success": True,
-                    "message": "Koneksi berhasil",
-                    "identity": identity,
-                    "version": data.get("version", "RouterOS v7"),
-                    "board": data.get("board-name", "RouterBoard"),
-                }
-            elif res.status_code == 401:
-                return {
-                    "success": False,
-                    "message": "Autentikasi gagal: Username atau Password salah",
-                }
-            elif res.status_code == 404:
-                return {
-                    "success": False,
-                    "message": "REST API tidak ditemukan. Pastikan RouterOS adalah versi 7.1+ dan layanan www-ssl / www aktif di /ip service.",
-                }
-            else:
-                return {
-                    "success": False,
-                    "message": f"Respon router HTTP {res.status_code}: {res.text[:120]}",
-                }
-        except requests.exceptions.SSLError as e:
+        res = self._request("GET", "/system/resource")
+        if res.get("success"):
+            data = res.get("data", {})
+            identity = self.get_identity().get("name", "MikroTik")
+            return {
+                "success": True,
+                "message": "Koneksi REST API berhasil terhubung",
+                "identity": identity,
+                "version": data.get("version", "RouterOS v7"),
+                "board": data.get("board-name", "RouterBoard"),
+            }
+        elif res.get("status_code") == 401:
             return {
                 "success": False,
-                "message": f"Kesalahan SSL: Pastikan port HTTPS sesuai atau coba nonaktifkan SSL jika menggunakan HTTP biasa. ({e})",
+                "message": "Autentikasi gagal: Username atau Password salah",
             }
-        except requests.exceptions.ConnectionError:
+        elif res.get("status_code") == 404:
             return {
                 "success": False,
-                "message": f"Tidak dapat terhubung ke {self.host}:{self.port}. Periksa IP, Port, dan pastikan PC satu jaringan dengan router.",
+                "message": "REST API tidak ditemukan. Pastikan RouterOS adalah v7.1+ dan layanan www-ssl/www aktif di /ip service.",
             }
-        except Exception as e:
-            return {"success": False, "message": f"Kesalahan koneksi: {str(e)}"}
+        else:
+            return {
+                "success": False,
+                "message": res.get("error") or "Gagal terhubung ke router",
+            }
 
-    # ==================== SYSTEM RESOURCE & OVERVIEW ====================
+    # ==================== 1. SYSTEM RESOURCE & OVERVIEW ====================
 
     def get_resource(self) -> Dict[str, Any]:
+        """GET /rest/system/resource"""
         if self.demo_mode:
             self._update_mock_resource()
             return self.mock_resource
-        try:
-            res = self.session.get(f"{self.base_url}/system/resource", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else {}
-        except Exception:
-            return {}
+        res = self._request("GET", "/system/resource")
+        return res.get("data", {}) if res.get("success") else {}
 
     def get_identity(self) -> Dict[str, Any]:
+        """GET /rest/system/identity"""
         if self.demo_mode:
             return self.mock_identity
-        try:
-            res = self.session.get(f"{self.base_url}/system/identity", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else {"name": "MikroTik"}
-        except Exception:
-            return {"name": "MikroTik"}
+        res = self._request("GET", "/system/identity")
+        return res.get("data", {"name": "MikroTik"}) if res.get("success") else {"name": "MikroTik"}
 
     def set_identity(self, name: str) -> Dict[str, Any]:
+        """PATCH /rest/system/identity"""
         if self.demo_mode:
             self.mock_identity["name"] = name
             return {"success": True, "name": name}
-        try:
-            res = self.session.patch(
-                f"{self.base_url}/system/identity", json={"name": name}, timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 204), "data": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        res = self._request("PATCH", "/system/identity", json_data={"name": name})
+        return res
 
     def get_routerboard(self) -> Dict[str, Any]:
+        """GET /rest/system/routerboard"""
         if self.demo_mode:
             return self.mock_routerboard
-        try:
-            res = self.session.get(f"{self.base_url}/system/routerboard", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else {}
-        except Exception:
-            return {}
+        res = self._request("GET", "/system/routerboard")
+        return res.get("data", {}) if res.get("success") else {}
 
     def reboot(self) -> Dict[str, Any]:
+        """POST /rest/system/reboot"""
         if self.demo_mode:
-            return {"success": True, "message": "Router berhasil direstart (Simulasi)"}
-        try:
-            res = self.session.post(f"{self.base_url}/system/reboot", timeout=self.timeout)
-            return {"success": res.status_code in (200, 204), "message": "Perintah reboot terkirim"}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {"success": True, "message": "Perintah reboot berhasil dieksekusi (Simulasi Lab)"}
+        res = self._request("POST", "/system/reboot")
+        if res.get("success"):
+            return {"success": True, "message": "Perintah reboot berhasil dikirim ke router"}
+        return {"success": False, "error": res.get("error", "Gagal melakukan reboot")}
 
-    # ==================== INTERFACES ====================
+    # ==================== 2. INTERFACES (CRUD) ====================
 
     def get_interfaces(self) -> List[Dict[str, Any]]:
+        """GET /rest/interface (Read All)"""
         if self.demo_mode:
             self._update_mock_interface_stats()
             return self.mock_interfaces
-        try:
-            res = self.session.get(f"{self.base_url}/interface", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else []
-        except Exception:
-            return []
+        res = self._request("GET", "/interface")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
+
+    def get_interface(self, interface_id: str) -> Dict[str, Any]:
+        """GET /rest/interface/{id} (Read One)"""
+        if self.demo_mode:
+            for i in self.mock_interfaces:
+                if i.get(".id") == interface_id or i.get("name") == interface_id:
+                    return {"success": True, "interface": i}
+            return {"success": False, "error": "Interface tidak ditemukan"}
+        res = self._request("GET", f"/interface/{interface_id}")
+        return res
 
     def set_interface_state(self, interface_id: str, disabled: bool) -> Dict[str, Any]:
+        """PATCH /rest/interface/{id} (Toggle State)"""
         val = "yes" if disabled else "no"
         if self.demo_mode:
             for iface in self.mock_interfaces:
@@ -174,38 +253,78 @@ class MikrotikRestClient:
                     iface["disabled"] = "true" if disabled else "false"
                     iface["running"] = "false" if disabled else "true"
                     return {"success": True, "interface": iface}
-            return {"success": False, "message": "Interface tidak ditemukan"}
-        try:
-            res = self.session.patch(
-                f"{self.base_url}/interface/{interface_id}",
-                json={"disabled": val},
-                timeout=self.timeout,
-            )
-            return {"success": res.status_code in (200, 204), "data": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {"success": False, "error": "Interface tidak ditemukan"}
 
-    # ==================== IP ADDRESSES ====================
+        res = self._request("PATCH", f"/interface/{interface_id}", json_data={"disabled": val})
+        return res
+
+    def update_interface(
+        self,
+        interface_id: str,
+        comment: Optional[str] = None,
+        mtu: Optional[Union[str, int]] = None,
+        name: Optional[str] = None,
+        disabled: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """PATCH /rest/interface/{id} (Update Properties)"""
+        payload: Dict[str, Any] = {}
+        if comment is not None:
+            payload["comment"] = comment
+        if mtu is not None and str(mtu).strip():
+            payload["mtu"] = str(mtu).strip()
+        if name is not None and name.strip():
+            payload["name"] = name.strip()
+        if disabled is not None:
+            payload["disabled"] = "yes" if disabled else "no"
+
+        if self.demo_mode:
+            for iface in self.mock_interfaces:
+                if iface.get(".id") == interface_id or iface.get("name") == interface_id:
+                    if comment is not None:
+                        iface["comment"] = comment
+                    if mtu is not None and str(mtu).strip():
+                        iface["mtu"] = str(mtu).strip()
+                    if name is not None and name.strip():
+                        iface["name"] = name.strip()
+                    if disabled is not None:
+                        iface["disabled"] = "true" if disabled else "false"
+                    return {"success": True, "interface": iface}
+            return {"success": False, "error": "Interface tidak ditemukan"}
+
+        res = self._request("PATCH", f"/interface/{interface_id}", json_data=payload)
+        return res
+
+    # ==================== 3. IP ADDRESSES (CRUD) ====================
 
     def get_ip_addresses(self) -> List[Dict[str, Any]]:
+        """GET /rest/ip/address (Read All)"""
         if self.demo_mode:
             return self.mock_ip_addresses
-        try:
-            res = self.session.get(f"{self.base_url}/ip/address", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else []
-        except Exception:
-            return []
+        res = self._request("GET", "/ip/address")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
+
+    def get_ip_address(self, address_id: str) -> Dict[str, Any]:
+        """GET /rest/ip/address/{id} (Read One)"""
+        if self.demo_mode:
+            for item in self.mock_ip_addresses:
+                if item.get(".id") == address_id:
+                    return {"success": True, "address": item}
+            return {"success": False, "error": "IP Address tidak ditemukan"}
+        return self._request("GET", f"/ip/address/{address_id}")
 
     def add_ip_address(
         self, address: str, interface: str, comment: str = ""
     ) -> Dict[str, Any]:
+        """PUT /rest/ip/address (Create)"""
         payload = {"address": address, "interface": interface}
         if comment:
             payload["comment"] = comment
 
         if self.demo_mode:
+            new_id = f"*{len(self.mock_ip_addresses) + 1:x}"
             new_item = {
-                ".id": f"*{len(self.mock_ip_addresses) + 1:x}",
+                ".id": new_id,
                 "address": address,
                 "interface": interface,
                 "network": address.split("/")[0],
@@ -213,86 +332,167 @@ class MikrotikRestClient:
                 "comment": comment,
             }
             self.mock_ip_addresses.append(new_item)
-            return {"success": True, "item": new_item}
+            return {"success": True, "data": new_item}
 
-        try:
-            # RouterOS v7 mendukung PUT atau POST untuk add
-            res = self.session.put(
-                f"{self.base_url}/ip/address", json=payload, timeout=self.timeout
-            )
-            if res.status_code not in (200, 201):
-                res = self.session.post(
-                    f"{self.base_url}/ip/address", json=payload, timeout=self.timeout
-                )
-            return {"success": res.status_code in (200, 201, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        res = self._request("PUT", "/ip/address", json_data=payload)
+        return res
+
+    def update_ip_address(
+        self,
+        address_id: str,
+        address: Optional[str] = None,
+        interface: Optional[str] = None,
+        comment: Optional[str] = None,
+        disabled: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """PATCH /rest/ip/address/{id} (Update)"""
+        payload: Dict[str, Any] = {}
+        if address:
+            payload["address"] = address
+        if interface:
+            payload["interface"] = interface
+        if comment is not None:
+            payload["comment"] = comment
+        if disabled is not None:
+            payload["disabled"] = "yes" if disabled else "no"
+
+        if self.demo_mode:
+            for item in self.mock_ip_addresses:
+                if item.get(".id") == address_id:
+                    if address:
+                        item["address"] = address
+                        item["network"] = address.split("/")[0]
+                    if interface:
+                        item["interface"] = interface
+                    if comment is not None:
+                        item["comment"] = comment
+                    if disabled is not None:
+                        item["disabled"] = "true" if disabled else "false"
+                    return {"success": True, "data": item}
+            return {"success": False, "error": "IP Address tidak ditemukan"}
+
+        res = self._request("PATCH", f"/ip/address/{address_id}", json_data=payload)
+        return res
 
     def delete_ip_address(self, address_id: str) -> Dict[str, Any]:
+        """DELETE /rest/ip/address/{id} (Delete)"""
         if self.demo_mode:
             self.mock_ip_addresses = [
                 x for x in self.mock_ip_addresses if x.get(".id") != address_id
             ]
             return {"success": True}
-        try:
-            res = self.session.delete(
-                f"{self.base_url}/ip/address/{address_id}", timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
 
-    def update_ip_address(
-        self, address_id: str, address: str, interface: str, comment: str = ""
-    ) -> Dict[str, Any]:
-        payload = {"address": address, "interface": interface}
-        if comment is not None:
-            payload["comment"] = comment
+        res = self._request("DELETE", f"/ip/address/{address_id}")
+        return res
 
-        if self.demo_mode:
-            for item in self.mock_ip_addresses:
-                if item.get(".id") == address_id:
-                    item["address"] = address
-                    item["interface"] = interface
-                    item["network"] = address.split("/")[0]
-                    item["comment"] = comment
-                    return {"success": True, "item": item}
-            return {"success": False, "error": "IP tidak ditemukan"}
-
-        try:
-            res = self.session.patch(
-                f"{self.base_url}/ip/address/{address_id}", json=payload, timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-
-    # ==================== DHCP SERVER & LEASES ====================
+    # ==================== 4. DHCP SERVER (CRUD) ====================
 
     def get_dhcp_servers(self) -> List[Dict[str, Any]]:
+        """GET /rest/ip/dhcp-server (Read All)"""
         if self.demo_mode:
             return self.mock_dhcp_servers
-        try:
-            res = self.session.get(f"{self.base_url}/ip/dhcp-server", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else []
-        except Exception:
-            return []
+        res = self._request("GET", "/ip/dhcp-server")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
+
+    def add_dhcp_server(
+        self,
+        name: str,
+        interface: str,
+        address_pool: str,
+        lease_time: str = "10m",
+        disabled: bool = False,
+    ) -> Dict[str, Any]:
+        """PUT /rest/ip/dhcp-server (Create)"""
+        payload = {
+            "name": name,
+            "interface": interface,
+            "address-pool": address_pool,
+            "lease-time": lease_time or "10m",
+            "disabled": "yes" if disabled else "no",
+        }
+        if self.demo_mode:
+            new_item = {
+                ".id": f"*{len(self.mock_dhcp_servers) + 1:x}",
+                "name": name,
+                "interface": interface,
+                "address-pool": address_pool,
+                "lease-time": lease_time or "10m",
+                "disabled": "true" if disabled else "false",
+            }
+            self.mock_dhcp_servers.append(new_item)
+            return {"success": True, "data": new_item}
+
+        return self._request("PUT", "/ip/dhcp-server", json_data=payload)
+
+    def update_dhcp_server(
+        self,
+        server_id: str,
+        name: Optional[str] = None,
+        interface: Optional[str] = None,
+        address_pool: Optional[str] = None,
+        lease_time: Optional[str] = None,
+        disabled: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """PATCH /rest/ip/dhcp-server/{id} (Update)"""
+        payload: Dict[str, Any] = {}
+        if name:
+            payload["name"] = name
+        if interface:
+            payload["interface"] = interface
+        if address_pool:
+            payload["address-pool"] = address_pool
+        if lease_time:
+            payload["lease-time"] = lease_time
+        if disabled is not None:
+            payload["disabled"] = "yes" if disabled else "no"
+
+        if self.demo_mode:
+            for s in self.mock_dhcp_servers:
+                if s.get(".id") == server_id:
+                    if name:
+                        s["name"] = name
+                    if interface:
+                        s["interface"] = interface
+                    if address_pool:
+                        s["address-pool"] = address_pool
+                    if lease_time:
+                        s["lease-time"] = lease_time
+                    if disabled is not None:
+                        s["disabled"] = "true" if disabled else "false"
+                    return {"success": True, "data": s}
+            return {"success": False, "error": "DHCP Server tidak ditemukan"}
+
+        return self._request("PATCH", f"/ip/dhcp-server/{server_id}", json_data=payload)
+
+    def delete_dhcp_server(self, server_id: str) -> Dict[str, Any]:
+        """DELETE /rest/ip/dhcp-server/{id} (Delete)"""
+        if self.demo_mode:
+            self.mock_dhcp_servers = [
+                s for s in self.mock_dhcp_servers if s.get(".id") != server_id
+            ]
+            return {"success": True}
+        return self._request("DELETE", f"/ip/dhcp-server/{server_id}")
+
+    # ==================== 5. DHCP LEASES (CRUD) ====================
 
     def get_dhcp_leases(self) -> List[Dict[str, Any]]:
+        """GET /rest/ip/dhcp-server/lease (Read All)"""
         if self.demo_mode:
             return self.mock_dhcp_leases
-        try:
-            res = self.session.get(f"{self.base_url}/ip/dhcp-server/lease", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else []
-        except Exception:
-            return []
+        res = self._request("GET", "/ip/dhcp-server/lease")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
 
     def add_static_lease(
-        self, address: str, mac_address: str, comment: str = ""
+        self, address: str, mac_address: str, comment: str = "", server: str = ""
     ) -> Dict[str, Any]:
+        """PUT /rest/ip/dhcp-server/lease (Create Static Lease)"""
         payload = {"address": address, "mac-address": mac_address}
         if comment:
             payload["comment"] = comment
+        if server:
+            payload["server"] = server
 
         if self.demo_mode:
             new_lease = {
@@ -300,123 +500,109 @@ class MikrotikRestClient:
                 "address": address,
                 "mac-address": mac_address,
                 "host-name": "Static-Device",
+                "server": server or "dhcp-lan",
                 "status": "bound",
                 "dynamic": "false",
                 "comment": comment,
             }
             self.mock_dhcp_leases.append(new_lease)
-            return {"success": True, "lease": new_lease}
+            return {"success": True, "data": new_lease}
 
-        try:
-            res = self.session.put(
-                f"{self.base_url}/ip/dhcp-server/lease", json=payload, timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 201, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        return self._request("PUT", "/ip/dhcp-server/lease", json_data=payload)
+
+    def update_dhcp_lease(
+        self,
+        lease_id: str,
+        address: Optional[str] = None,
+        mac_address: Optional[str] = None,
+        comment: Optional[str] = None,
+        server: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """PATCH /rest/ip/dhcp-server/lease/{id} (Update)"""
+        payload: Dict[str, Any] = {}
+        if address:
+            payload["address"] = address
+        if mac_address:
+            payload["mac-address"] = mac_address
+        if comment is not None:
+            payload["comment"] = comment
+        if server:
+            payload["server"] = server
+
+        if self.demo_mode:
+            for item in self.mock_dhcp_leases:
+                if item.get(".id") == lease_id:
+                    if address:
+                        item["address"] = address
+                    if mac_address:
+                        item["mac-address"] = mac_address
+                    if comment is not None:
+                        item["comment"] = comment
+                    if server:
+                        item["server"] = server
+                    return {"success": True, "data": item}
+            return {"success": False, "error": "Lease tidak ditemukan"}
+
+        return self._request("PATCH", f"/ip/dhcp-server/lease/{lease_id}", json_data=payload)
 
     def delete_dhcp_lease(self, lease_id: str) -> Dict[str, Any]:
+        """DELETE /rest/ip/dhcp-server/lease/{id} (Delete)"""
         if self.demo_mode:
             self.mock_dhcp_leases = [
                 x for x in self.mock_dhcp_leases if x.get(".id") != lease_id
             ]
             return {"success": True}
-        try:
-            res = self.session.delete(
-                f"{self.base_url}/ip/dhcp-server/lease/{lease_id}", timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        return self._request("DELETE", f"/ip/dhcp-server/lease/{lease_id}")
 
-    def update_dhcp_lease(
-        self, lease_id: str, address: str, mac_address: str, comment: str = ""
-    ) -> Dict[str, Any]:
-        payload = {"address": address, "mac-address": mac_address}
-        if comment is not None:
-            payload["comment"] = comment
-
-        if self.demo_mode:
-            for item in self.mock_dhcp_leases:
-                if item.get(".id") == lease_id:
-                    item["address"] = address
-                    item["mac-address"] = mac_address
-                    item["comment"] = comment
-                    return {"success": True, "lease": item}
-            return {"success": False, "error": "Lease tidak ditemukan"}
-
-        try:
-            res = self.session.patch(
-                f"{self.base_url}/ip/dhcp-server/lease/{lease_id}",
-                json=payload,
-                timeout=self.timeout,
-            )
-            return {"success": res.status_code in (200, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-
-    # ==================== IP POOLS ====================
+    # ==================== 6. IP POOLS (CRUD) ====================
 
     def get_ip_pools(self) -> List[Dict[str, Any]]:
+        """GET /rest/ip/pool (Read All)"""
         if self.demo_mode:
             return self.mock_ip_pools
-        try:
-            res = self.session.get(f"{self.base_url}/ip/pool", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else []
-        except Exception:
-            return []
+        res = self._request("GET", "/ip/pool")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
 
     def add_ip_pool(self, name: str, ranges: str) -> Dict[str, Any]:
+        """PUT /rest/ip/pool (Create)"""
         payload = {"name": name, "ranges": ranges}
         if self.demo_mode:
             item = {".id": f"*{len(self.mock_ip_pools) + 1:x}", "name": name, "ranges": ranges}
             self.mock_ip_pools.append(item)
-            return {"success": True, "pool": item}
-        try:
-            res = self.session.put(f"{self.base_url}/ip/pool", json=payload, timeout=self.timeout)
-            return {"success": res.status_code in (200, 201, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+            return {"success": True, "data": item}
+        return self._request("PUT", "/ip/pool", json_data=payload)
 
     def update_ip_pool(self, pool_id: str, name: str, ranges: str) -> Dict[str, Any]:
+        """PATCH /rest/ip/pool/{id} (Update)"""
         payload = {"name": name, "ranges": ranges}
         if self.demo_mode:
             for item in self.mock_ip_pools:
                 if item.get(".id") == pool_id:
                     item["name"] = name
                     item["ranges"] = ranges
-                    return {"success": True, "pool": item}
+                    return {"success": True, "data": item}
             return {"success": False, "error": "Pool tidak ditemukan"}
-        try:
-            res = self.session.patch(
-                f"{self.base_url}/ip/pool/{pool_id}", json=payload, timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        return self._request("PATCH", f"/ip/pool/{pool_id}", json_data=payload)
 
     def delete_ip_pool(self, pool_id: str) -> Dict[str, Any]:
+        """DELETE /rest/ip/pool/{id} (Delete)"""
         if self.demo_mode:
             self.mock_ip_pools = [p for p in self.mock_ip_pools if p.get(".id") != pool_id]
             return {"success": True}
-        try:
-            res = self.session.delete(f"{self.base_url}/ip/pool/{pool_id}", timeout=self.timeout)
-            return {"success": res.status_code in (200, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        return self._request("DELETE", f"/ip/pool/{pool_id}")
 
-    # ==================== DNS ====================
+    # ==================== 7. DNS & DNS STATIC RECORDS (CRUD) ====================
 
     def get_dns(self) -> Dict[str, Any]:
+        """GET /rest/ip/dns (Read DNS Settings)"""
         if self.demo_mode:
             return self.mock_dns
-        try:
-            res = self.session.get(f"{self.base_url}/ip/dns", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else {}
-        except Exception:
-            return {}
+        res = self._request("GET", "/ip/dns")
+        return res.get("data", {}) if res.get("success") else {}
 
     def set_dns(self, servers: str, allow_remote_requests: bool = True) -> Dict[str, Any]:
+        """PATCH /rest/ip/dns (Update DNS Settings)"""
         payload = {
             "servers": servers,
             "allow-remote-requests": "yes" if allow_remote_requests else "no",
@@ -425,35 +611,105 @@ class MikrotikRestClient:
             self.mock_dns["servers"] = servers
             self.mock_dns["allow-remote-requests"] = payload["allow-remote-requests"]
             return {"success": True, "dns": self.mock_dns}
-        try:
-            res = self.session.patch(f"{self.base_url}/ip/dns", json=payload, timeout=self.timeout)
-            return {"success": res.status_code in (200, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        return self._request("PATCH", "/ip/dns", json_data=payload)
 
-    # ==================== FIREWALL FILTER & NAT ====================
+    def get_dns_static(self) -> List[Dict[str, Any]]:
+        """GET /rest/ip/dns/static (Read DNS Static Records)"""
+        if self.demo_mode:
+            return self.mock_dns_static
+        res = self._request("GET", "/ip/dns/static")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
+
+    def add_dns_static(
+        self, name: str, address: str, ttl: str = "1d", comment: str = ""
+    ) -> Dict[str, Any]:
+        """PUT /rest/ip/dns/static (Create DNS Host Record / Domain)"""
+        payload = {
+            "name": name.strip(),
+            "address": address.strip(),
+            "ttl": ttl.strip() or "1d",
+        }
+        if comment:
+            payload["comment"] = comment.strip()
+
+        if self.demo_mode:
+            item = {
+                ".id": f"*{len(self.mock_dns_static) + 1:x}",
+                "name": name.strip(),
+                "address": address.strip(),
+                "ttl": ttl.strip() or "1d",
+                "comment": comment.strip(),
+                "disabled": "false",
+            }
+            self.mock_dns_static.append(item)
+            return {"success": True, "data": item}
+
+        return self._request("PUT", "/ip/dns/static", json_data=payload)
+
+    def update_dns_static(
+        self,
+        dns_id: str,
+        name: Optional[str] = None,
+        address: Optional[str] = None,
+        ttl: Optional[str] = None,
+        comment: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """PATCH /rest/ip/dns/static/{id} (Update DNS Static Record)"""
+        payload: Dict[str, Any] = {}
+        if name:
+            payload["name"] = name.strip()
+        if address:
+            payload["address"] = address.strip()
+        if ttl:
+            payload["ttl"] = ttl.strip()
+        if comment is not None:
+            payload["comment"] = comment.strip()
+
+        if self.demo_mode:
+            for item in self.mock_dns_static:
+                if item.get(".id") == dns_id:
+                    if name:
+                        item["name"] = name.strip()
+                    if address:
+                        item["address"] = address.strip()
+                    if ttl:
+                        item["ttl"] = ttl.strip()
+                    if comment is not None:
+                        item["comment"] = comment.strip()
+                    return {"success": True, "data": item}
+            return {"success": False, "error": "DNS Static record tidak ditemukan"}
+
+        return self._request("PATCH", f"/ip/dns/static/{dns_id}", json_data=payload)
+
+    def delete_dns_static(self, dns_id: str) -> Dict[str, Any]:
+        """DELETE /rest/ip/dns/static/{id} (Delete DNS Static Record)"""
+        if self.demo_mode:
+            self.mock_dns_static = [
+                d for d in self.mock_dns_static if d.get(".id") != dns_id
+            ]
+            return {"success": True}
+        return self._request("DELETE", f"/ip/dns/static/{dns_id}")
+
+    # ==================== 8. FIREWALL FILTER & NAT (CRUD) ====================
 
     def get_firewall_filters(self) -> List[Dict[str, Any]]:
+        """GET /rest/ip/firewall/filter (Read All)"""
         if self.demo_mode:
             return self.mock_firewall_filters
-        try:
-            res = self.session.get(f"{self.base_url}/ip/firewall/filter", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else []
-        except Exception:
-            return []
-
-    def get_firewall_nats(self) -> List[Dict[str, Any]]:
-        if self.demo_mode:
-            return self.mock_firewall_nats
-        try:
-            res = self.session.get(f"{self.base_url}/ip/firewall/nat", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else []
-        except Exception:
-            return []
+        res = self._request("GET", "/ip/firewall/filter")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
 
     def add_firewall_filter(
-        self, chain: str, action: str, protocol: str = "", port: str = "", comment: str = ""
+        self,
+        chain: str,
+        action: str,
+        protocol: str = "",
+        port: str = "",
+        comment: str = "",
     ) -> Dict[str, Any]:
+        """PUT /rest/ip/firewall/filter (Create)"""
         payload = {"chain": chain, "action": action}
         if protocol:
             payload["protocol"] = protocol
@@ -475,15 +731,48 @@ class MikrotikRestClient:
                 "disabled": "false",
             }
             self.mock_firewall_filters.append(item)
-            return {"success": True, "rule": item}
+            return {"success": True, "data": item}
 
-        try:
-            res = self.session.put(
-                f"{self.base_url}/ip/firewall/filter", json=payload, timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 201, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        return self._request("PUT", "/ip/firewall/filter", json_data=payload)
+
+    def update_firewall_filter(
+        self,
+        rule_id: str,
+        chain: str,
+        action: str,
+        protocol: str = "",
+        port: str = "",
+        comment: str = "",
+    ) -> Dict[str, Any]:
+        """PATCH /rest/ip/firewall/filter/{id} (Update)"""
+        payload = {"chain": chain, "action": action}
+        if protocol is not None:
+            payload["protocol"] = protocol
+        if port is not None:
+            payload["dst-port"] = port
+        if comment is not None:
+            payload["comment"] = comment
+
+        if self.demo_mode:
+            for item in self.mock_firewall_filters:
+                if item.get(".id") == rule_id:
+                    item["chain"] = chain
+                    item["action"] = action
+                    item["protocol"] = protocol
+                    item["dst-port"] = port
+                    item["comment"] = comment
+                    return {"success": True, "data": item}
+            return {"success": False, "error": "Filter rule tidak ditemukan"}
+
+        return self._request("PATCH", f"/ip/firewall/filter/{rule_id}", json_data=payload)
+
+    def get_firewall_nats(self) -> List[Dict[str, Any]]:
+        """GET /rest/ip/firewall/nat (Read All)"""
+        if self.demo_mode:
+            return self.mock_firewall_nats
+        res = self._request("GET", "/ip/firewall/nat")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
 
     def add_firewall_nat(
         self,
@@ -493,6 +782,7 @@ class MikrotikRestClient:
         to_addresses: str = "",
         comment: str = "",
     ) -> Dict[str, Any]:
+        """PUT /rest/ip/firewall/nat (Create)"""
         payload = {"chain": chain, "action": action}
         if out_interface:
             payload["out-interface"] = out_interface
@@ -514,17 +804,43 @@ class MikrotikRestClient:
                 "disabled": "false",
             }
             self.mock_firewall_nats.append(item)
-            return {"success": True, "rule": item}
+            return {"success": True, "data": item}
 
-        try:
-            res = self.session.put(
-                f"{self.base_url}/ip/firewall/nat", json=payload, timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 201, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        return self._request("PUT", "/ip/firewall/nat", json_data=payload)
+
+    def update_firewall_nat(
+        self,
+        rule_id: str,
+        chain: str,
+        action: str,
+        out_interface: str = "",
+        to_addresses: str = "",
+        comment: str = "",
+    ) -> Dict[str, Any]:
+        """PATCH /rest/ip/firewall/nat/{id} (Update)"""
+        payload = {"chain": chain, "action": action}
+        if out_interface is not None:
+            payload["out-interface"] = out_interface
+        if to_addresses is not None:
+            payload["to-addresses"] = to_addresses
+        if comment is not None:
+            payload["comment"] = comment
+
+        if self.demo_mode:
+            for item in self.mock_firewall_nats:
+                if item.get(".id") == rule_id:
+                    item["chain"] = chain
+                    item["action"] = action
+                    item["out-interface"] = out_interface
+                    item["to-addresses"] = to_addresses
+                    item["comment"] = comment
+                    return {"success": True, "data": item}
+            return {"success": False, "error": "NAT rule tidak ditemukan"}
+
+        return self._request("PATCH", f"/ip/firewall/nat/{rule_id}", json_data=payload)
 
     def delete_firewall_rule(self, rule_type: str, rule_id: str) -> Dict[str, Any]:
+        """DELETE /rest/ip/firewall/{type}/{id} (Delete Filter or NAT Rule)"""
         endpoint = "filter" if rule_type == "filter" else "nat"
         if self.demo_mode:
             if rule_type == "filter":
@@ -536,117 +852,51 @@ class MikrotikRestClient:
                     x for x in self.mock_firewall_nats if x.get(".id") != rule_id
                 ]
             return {"success": True}
-        try:
-            res = self.session.delete(
-                f"{self.base_url}/ip/firewall/{endpoint}/{rule_id}", timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
 
-    def update_firewall_filter(
-        self, rule_id: str, chain: str, action: str, protocol: str = "", port: str = "", comment: str = ""
-    ) -> Dict[str, Any]:
-        payload = {"chain": chain, "action": action}
-        if protocol is not None: payload["protocol"] = protocol
-        if port is not None: payload["dst-port"] = port
-        if comment is not None: payload["comment"] = comment
+        return self._request("DELETE", f"/ip/firewall/{endpoint}/{rule_id}")
 
-        if self.demo_mode:
-            for item in self.mock_firewall_filters:
-                if item.get(".id") == rule_id:
-                    item["chain"] = chain
-                    item["action"] = action
-                    item["protocol"] = protocol
-                    item["dst-port"] = port
-                    item["comment"] = comment
-                    return {"success": True, "rule": item}
-            return {"success": False, "error": "Filter rule tidak ditemukan"}
-        try:
-            res = self.session.patch(
-                f"{self.base_url}/ip/firewall/filter/{rule_id}", json=payload, timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-
-    def update_firewall_nat(
-        self, rule_id: str, chain: str, action: str, out_interface: str = "", to_addresses: str = "", comment: str = ""
-    ) -> Dict[str, Any]:
-        payload = {"chain": chain, "action": action}
-        if out_interface is not None: payload["out-interface"] = out_interface
-        if to_addresses is not None: payload["to-addresses"] = to_addresses
-        if comment is not None: payload["comment"] = comment
-
-        if self.demo_mode:
-            for item in self.mock_firewall_nats:
-                if item.get(".id") == rule_id:
-                    item["chain"] = chain
-                    item["action"] = action
-                    item["out-interface"] = out_interface
-                    item["to-addresses"] = to_addresses
-                    item["comment"] = comment
-                    return {"success": True, "rule": item}
-            return {"success": False, "error": "NAT rule tidak ditemukan"}
-        try:
-            res = self.session.patch(
-                f"{self.base_url}/ip/firewall/nat/{rule_id}", json=payload, timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
-
-    # ==================== CONNECTIONS & LOGS ====================
-
-    def get_connections(self, limit: int = 40) -> List[Dict[str, Any]]:
-        if self.demo_mode:
-            return self._generate_mock_connections(limit)
-        try:
-            res = self.session.get(
-                f"{self.base_url}/ip/firewall/connection", timeout=self.timeout
-            )
-            data = res.json() if res.status_code == 200 else []
-            return data[:limit] if isinstance(data, list) else []
-        except Exception:
-            return []
-
-    def get_logs(self, limit: int = 50) -> List[Dict[str, Any]]:
-        if self.demo_mode:
-            return self._get_mock_logs(limit)
-        try:
-            res = self.session.get(f"{self.base_url}/log", timeout=self.timeout)
-            data = res.json() if res.status_code == 200 else []
-            if isinstance(data, list):
-                # Balik urutan agar log terbaru di atas
-                return list(reversed(data[-limit:]))
-            return []
-        except Exception:
-            return []
-
-    # ==================== HOTSPOT ====================
+    # ==================== 9. HOTSPOT (CRUD) ====================
 
     def get_hotspot_active(self) -> List[Dict[str, Any]]:
+        """GET /rest/ip/hotspot/active (Read Active Users)"""
         if self.demo_mode:
             return self.mock_hotspot_active
-        try:
-            res = self.session.get(f"{self.base_url}/ip/hotspot/active", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else []
-        except Exception:
-            return []
+        res = self._request("GET", "/ip/hotspot/active")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
+
+    def delete_hotspot_active(self, session_id: str) -> Dict[str, Any]:
+        """DELETE /rest/ip/hotspot/active/{id} (Disconnect / Kick Active User Session)"""
+        if self.demo_mode:
+            self.mock_hotspot_active = [
+                a for a in self.mock_hotspot_active if a.get(".id") != session_id
+            ]
+            return {"success": True, "message": "User hotspot berhasil diputuskan"}
+
+        res = self._request("DELETE", f"/ip/hotspot/active/{session_id}")
+        return res
 
     def get_hotspot_users(self) -> List[Dict[str, Any]]:
+        """GET /rest/ip/hotspot/user (Read User Database)"""
         if self.demo_mode:
             return self.mock_hotspot_users
-        try:
-            res = self.session.get(f"{self.base_url}/ip/hotspot/user", timeout=self.timeout)
-            return res.json() if res.status_code == 200 else []
-        except Exception:
-            return []
+        res = self._request("GET", "/ip/hotspot/user")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
+
+    def get_hotspot_profiles(self) -> List[Dict[str, Any]]:
+        """GET /rest/ip/hotspot/user/profile (Read User Profiles)"""
+        if self.demo_mode:
+            return self.mock_hotspot_profiles
+        res = self._request("GET", "/ip/hotspot/user/profile")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
 
     def add_hotspot_user(
         self, name: str, password: str, profile: str = "default", comment: str = ""
     ) -> Dict[str, Any]:
-        payload = {"name": name, "password": password, "profile": profile}
+        """PUT /rest/ip/hotspot/user (Create User Account)"""
+        payload = {"name": name, "password": password, "profile": profile or "default"}
         if comment:
             payload["comment"] = comment
 
@@ -654,26 +904,26 @@ class MikrotikRestClient:
             item = {
                 ".id": f"*{len(self.mock_hotspot_users) + 1:x}",
                 "name": name,
-                "profile": profile,
+                "profile": profile or "default",
                 "comment": comment,
                 "bytes-in": "0",
                 "bytes-out": "0",
             }
             self.mock_hotspot_users.append(item)
-            return {"success": True, "user": item}
+            return {"success": True, "data": item}
 
-        try:
-            res = self.session.put(
-                f"{self.base_url}/ip/hotspot/user", json=payload, timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 201, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        return self._request("PUT", "/ip/hotspot/user", json_data=payload)
 
     def update_hotspot_user(
-        self, user_id: str, name: str, password: str = "", profile: str = "default", comment: str = ""
+        self,
+        user_id: str,
+        name: str,
+        password: str = "",
+        profile: str = "default",
+        comment: str = "",
     ) -> Dict[str, Any]:
-        payload = {"name": name, "profile": profile}
+        """PATCH /rest/ip/hotspot/user/{id} (Update User Account)"""
+        payload = {"name": name, "profile": profile or "default"}
         if password:
             payload["password"] = password
         if comment is not None:
@@ -683,37 +933,47 @@ class MikrotikRestClient:
             for item in self.mock_hotspot_users:
                 if item.get(".id") == user_id:
                     item["name"] = name
-                    item["profile"] = profile
+                    item["profile"] = profile or "default"
                     item["comment"] = comment
-                    return {"success": True, "user": item}
-            return {"success": False, "error": "User tidak ditemukan"}
+                    return {"success": True, "data": item}
+            return {"success": False, "error": "User hotspot tidak ditemukan"}
 
-        try:
-            res = self.session.patch(
-                f"{self.base_url}/ip/hotspot/user/{user_id}", json=payload, timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
+        return self._request("PATCH", f"/ip/hotspot/user/{user_id}", json_data=payload)
 
     def delete_hotspot_user(self, user_id: str) -> Dict[str, Any]:
+        """DELETE /rest/ip/hotspot/user/{id} (Delete User Account)"""
         if self.demo_mode:
             self.mock_hotspot_users = [
                 u for u in self.mock_hotspot_users if u.get(".id") != user_id
             ]
             return {"success": True}
-        try:
-            res = self.session.delete(
-                f"{self.base_url}/ip/hotspot/user/{user_id}", timeout=self.timeout
-            )
-            return {"success": res.status_code in (200, 204), "response": res.text}
-        except Exception as e:
-            return {"success": False, "error": str(e)}
 
-    # ==================== MOCK DATA INITIALIZATION ====================
+        return self._request("DELETE", f"/ip/hotspot/user/{user_id}")
+
+    # ==================== 10. CONNECTIONS & LOGS ====================
+
+    def get_connections(self, limit: int = 40) -> List[Dict[str, Any]]:
+        """GET /rest/ip/firewall/connection"""
+        if self.demo_mode:
+            return self._generate_mock_connections(limit)
+        res = self._request("GET", "/ip/firewall/connection")
+        data = res.get("data", [])
+        return data[:limit] if isinstance(data, list) else []
+
+    def get_logs(self, limit: int = 50) -> List[Dict[str, Any]]:
+        """GET /rest/log"""
+        if self.demo_mode:
+            return self._get_mock_logs(limit)
+        res = self._request("GET", "/log")
+        data = res.get("data", [])
+        if isinstance(data, list):
+            return list(reversed(data[-limit:]))
+        return []
+
+    # ==================== SIMULATION / MOCK DATA ENGINE ====================
 
     def _init_mock_data(self):
-        """Membuat data realistis untuk pengujian simulasi lab"""
+        """Membuat data realistis dan stateful untuk pengujian simulasi lab TR"""
         self.mock_identity = {"name": "Lab-MikroTik-RouterOS"}
         self.mock_routerboard = {
             "routerboard": "true",
@@ -734,8 +994,6 @@ class MikrotikRestClient:
             "cpu-load": 12,
             "free-hdd-space": 498565120,
             "total-hdd-space": 536870912,
-            "write-sect-since-reboot": 12040,
-            "write-sect-total": 984532,
             "architecture-name": "arm",
             "board-name": "RB4011iGS+",
             "platform": "MikroTik",
@@ -752,8 +1010,6 @@ class MikrotikRestClient:
                 "comment": "Uplink ISP Fiber",
                 "rx-byte": 12456789012,
                 "tx-byte": 5432198765,
-                "rx-packet": 12458920,
-                "tx-packet": 8945201,
                 "rx-bps": 14500000,
                 "tx-bps": 4200000,
             },
@@ -768,8 +1024,6 @@ class MikrotikRestClient:
                 "comment": "LAN Internal Office",
                 "rx-byte": 4321987654,
                 "tx-byte": 11456789012,
-                "rx-packet": 8124500,
-                "tx-packet": 11894520,
                 "rx-bps": 3800000,
                 "tx-bps": 12400000,
             },
@@ -784,8 +1038,6 @@ class MikrotikRestClient:
                 "comment": "Access Point Hotspot",
                 "rx-byte": 1821987654,
                 "tx-byte": 4145678901,
-                "rx-packet": 3124500,
-                "tx-packet": 4894520,
                 "rx-bps": 1200000,
                 "tx-bps": 3600000,
             },
@@ -800,8 +1052,6 @@ class MikrotikRestClient:
                 "comment": "WiFi Lab 5GHz",
                 "rx-byte": 821987654,
                 "tx-byte": 1945678901,
-                "rx-packet": 1124500,
-                "tx-packet": 2194520,
                 "rx-bps": 850000,
                 "tx-bps": 2100000,
             },
@@ -903,6 +1153,24 @@ class MikrotikRestClient:
             "cache-size": "2048KiB",
             "cache-used": "428KiB",
         }
+        self.mock_dns_static = [
+            {
+                ".id": "*1",
+                "name": "dashboard.lab",
+                "address": "192.168.1.100",
+                "ttl": "1d",
+                "comment": "Domain Lokal Dashboard MikroTik TR",
+                "disabled": "false",
+            },
+            {
+                ".id": "*2",
+                "name": "router.lan",
+                "address": "10.10.10.1",
+                "ttl": "1d",
+                "comment": "Router Gateway DNS Host",
+                "disabled": "false",
+            },
+        ]
         self.mock_firewall_filters = [
             {
                 ".id": "*1",
@@ -995,21 +1263,25 @@ class MikrotikRestClient:
                 "bytes-out": "154200000",
             },
         ]
+        self.mock_hotspot_profiles = [
+            {".id": "*1", "name": "default", "rate-limit": "1M/1M"},
+            {".id": "*2", "name": "paket-2mbps", "rate-limit": "2M/2M"},
+            {".id": "*3", "name": "unlimited", "rate-limit": "50M/50M"},
+            {".id": "*4", "name": "tamu-1hari", "rate-limit": "512k/1M"},
+        ]
 
     def _update_mock_resource(self):
-        # Fluktuasi beban CPU realistis 8% - 35%
         self.mock_resource["cpu-load"] = random.randint(8, 38)
-        # Fluktuasi memori bebas
         base_mem = 850000000
         self.mock_resource["free-memory"] = base_mem + random.randint(-40000000, 40000000)
 
     def _update_mock_interface_stats(self):
         for iface in self.mock_interfaces:
-            if iface["disabled"] == "false":
+            if iface.get("disabled") == "false":
                 rx_delta = random.randint(400000, 3500000)
                 tx_delta = random.randint(300000, 2800000)
-                iface["rx-byte"] += rx_delta
-                iface["tx-byte"] += tx_delta
+                iface["rx-byte"] = iface.get("rx-byte", 0) + rx_delta
+                iface["tx-byte"] = iface.get("tx-byte", 0) + tx_delta
                 iface["rx-bps"] = rx_delta * 8
                 iface["tx-bps"] = tx_delta * 8
 

@@ -61,6 +61,63 @@ def require_auth(f):
     return decorated_function
 
 
+# ==================== ERROR HANDLERS ====================
+
+
+@app.errorhandler(400)
+def handle_bad_request(e):
+    return (
+        jsonify(
+            {
+                "success": False,
+                "error": getattr(e, "description", "Permintaan data tidak valid (Bad Request)."),
+            }
+        ),
+        400,
+    )
+
+
+@app.errorhandler(404)
+def handle_not_found(e):
+    if request.path.startswith("/api/"):
+        return (
+            jsonify(
+                {
+                    "success": False,
+                    "error": f"Endpoint API '{request.path}' tidak ditemukan.",
+                }
+            ),
+            404,
+        )
+    return render_template("index.html"), 404
+
+
+@app.errorhandler(405)
+def handle_method_not_allowed(e):
+    return (
+        jsonify(
+            {
+                "success": False,
+                "error": f"Metode HTTP {request.method} tidak diizinkan pada endpoint ini.",
+            }
+        ),
+        405,
+    )
+
+
+@app.errorhandler(500)
+def handle_internal_error(e):
+    return (
+        jsonify(
+            {
+                "success": False,
+                "error": "Terjadi kesalahan internal pada server backend.",
+            }
+        ),
+        500,
+    )
+
+
 # ==================== WEB PAGES ====================
 
 
@@ -160,7 +217,6 @@ def api_dashboard_summary(client: MikrotikRestClient):
     ip_addresses = client.get_ip_addresses()
     dhcp_leases = client.get_dhcp_leases()
 
-    # Hitung pemakaian memori dan disk dalam persen
     total_mem = int(resource.get("total-memory", 1))
     free_mem = int(resource.get("free-memory", 0))
     used_mem = total_mem - free_mem
@@ -222,7 +278,6 @@ def api_monitoring_traffic(client: MikrotikRestClient):
     traffic_data = []
 
     for iface in interfaces:
-        # MikroTik REST API mengembalikan rx-byte & tx-byte, atau rx-bps & tx-bps jika dipantau
         rx_bps = int(iface.get("rx-bps", 0))
         tx_bps = int(iface.get("tx-bps", 0))
         rx_byte = int(iface.get("rx-byte", 0))
@@ -284,14 +339,37 @@ def api_monitoring_logs(client: MikrotikRestClient):
     return jsonify({"success": True, "count": len(logs), "logs": logs})
 
 
-# ==================== CONFIGURATION & GENERAL FEATURES ====================
+# ==================== CONFIGURATION & CRUD FEATURES ====================
 
-# 1. INTERFACES
+# 1. INTERFACES CRUD & TOGGLE
 @app.route("/api/interfaces", methods=["GET"])
 @require_auth
 def api_get_interfaces(client: MikrotikRestClient):
     ifaces = client.get_interfaces()
     return jsonify({"success": True, "interfaces": ifaces})
+
+
+@app.route("/api/interfaces/<path:iface_id>", methods=["GET"])
+@require_auth
+def api_get_single_interface(client: MikrotikRestClient, iface_id: str):
+    ifaces = client.get_interfaces()
+    matched = next((i for i in ifaces if str(i.get(".id")) == str(iface_id) or str(i.get("name")) == str(iface_id)), None)
+    if matched:
+        return jsonify({"success": True, "interface": matched})
+    return jsonify({"success": False, "error": f"Interface ID '{iface_id}' tidak ditemukan"}), 404
+
+
+@app.route("/api/interfaces/<path:iface_id>", methods=["PATCH", "PUT"])
+@app.route("/api/interfaces/<path:iface_id>/update", methods=["POST"])
+@require_auth
+def api_update_interface(client: MikrotikRestClient, iface_id: str):
+    data = request.get_json() or {}
+    mtu = data.get("mtu")
+    comment = data.get("comment")
+    disabled = data.get("disabled")
+    res = client.update_interface(iface_id, mtu=mtu, comment=comment, disabled=disabled)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
 @app.route("/api/interfaces/<path:iface_id>/toggle", methods=["POST"])
@@ -300,10 +378,11 @@ def api_toggle_interface(client: MikrotikRestClient, iface_id: str):
     data = request.get_json() or {}
     disabled = bool(data.get("disabled", False))
     res = client.set_interface_state(iface_id, disabled)
-    return jsonify(res)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
-# 2. IP ADDRESSES
+# 2. IP ADDRESSES CRUD
 @app.route("/api/ip/addresses", methods=["GET"])
 @require_auth
 def api_get_ip_addresses(client: MikrotikRestClient):
@@ -326,16 +405,21 @@ def api_add_ip_address(client: MikrotikRestClient):
         )
 
     res = client.add_ip_address(address, interface, comment)
-    return jsonify(res)
+    status_code = 201 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
-@app.route("/api/ip/addresses/<path:addr_id>", methods=["DELETE"])
+@app.route("/api/ip/addresses/<path:addr_id>", methods=["GET"])
 @require_auth
-def api_delete_ip_address(client: MikrotikRestClient, addr_id: str):
-    res = client.delete_ip_address(addr_id)
-    return jsonify(res)
+def api_get_single_ip_address(client: MikrotikRestClient, addr_id: str):
+    addrs = client.get_ip_addresses()
+    matched = next((a for a in addrs if str(a.get(".id")) == str(addr_id)), None)
+    if matched:
+        return jsonify({"success": True, "address": matched})
+    return jsonify({"success": False, "error": "Alamat IP tidak ditemukan"}), 404
 
 
+@app.route("/api/ip/addresses/<path:addr_id>", methods=["PATCH", "PUT"])
 @app.route("/api/ip/addresses/<path:addr_id>/update", methods=["POST"])
 @require_auth
 def api_update_ip_address(client: MikrotikRestClient, addr_id: str):
@@ -346,10 +430,19 @@ def api_update_ip_address(client: MikrotikRestClient, addr_id: str):
     if not address or not interface:
         return jsonify({"success": False, "error": "IP Address dan Interface wajib diisi"}), 400
     res = client.update_ip_address(addr_id, address, interface, comment)
-    return jsonify(res)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
-# 2.5 DHCP SERVERS
+@app.route("/api/ip/addresses/<path:addr_id>", methods=["DELETE"])
+@require_auth
+def api_delete_ip_address(client: MikrotikRestClient, addr_id: str):
+    res = client.delete_ip_address(addr_id)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+# 3. DHCP SERVERS CRUD
 @app.route("/api/ip/dhcp-servers", methods=["GET"])
 @require_auth
 def api_get_dhcp_servers(client: MikrotikRestClient):
@@ -357,7 +450,68 @@ def api_get_dhcp_servers(client: MikrotikRestClient):
     return jsonify({"success": True, "servers": servers})
 
 
-# 3. DHCP LEASES
+@app.route("/api/ip/dhcp-servers", methods=["POST"])
+@require_auth
+def api_add_dhcp_server(client: MikrotikRestClient):
+    data = request.get_json() or {}
+    name = data.get("name", "").strip()
+    interface = data.get("interface", "").strip()
+    address_pool = data.get("address_pool", "").strip()
+    lease_time = data.get("lease_time", "10m").strip()
+    disabled = bool(data.get("disabled", False))
+
+    if not name or not interface or not address_pool:
+        return (
+            jsonify({"success": False, "error": "Nama, Interface, dan Address Pool wajib diisi"}),
+            400,
+        )
+
+    res = client.add_dhcp_server(name, interface, address_pool, lease_time, disabled)
+    status_code = 201 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+@app.route("/api/ip/dhcp-servers/<path:server_id>", methods=["GET"])
+@require_auth
+def api_get_single_dhcp_server(client: MikrotikRestClient, server_id: str):
+    servers = client.get_dhcp_servers()
+    matched = next((s for s in servers if str(s.get(".id")) == str(server_id)), None)
+    if matched:
+        return jsonify({"success": True, "server": matched})
+    return jsonify({"success": False, "error": "DHCP Server tidak ditemukan"}), 404
+
+
+@app.route("/api/ip/dhcp-servers/<path:server_id>", methods=["PATCH", "PUT"])
+@app.route("/api/ip/dhcp-servers/<path:server_id>/update", methods=["POST"])
+@require_auth
+def api_update_dhcp_server(client: MikrotikRestClient, server_id: str):
+    data = request.get_json() or {}
+    name = data.get("name", "").strip()
+    interface = data.get("interface", "").strip()
+    address_pool = data.get("address_pool", "").strip()
+    lease_time = data.get("lease_time", "10m").strip()
+    disabled = bool(data.get("disabled", False))
+
+    if not name or not interface or not address_pool:
+        return (
+            jsonify({"success": False, "error": "Nama, Interface, dan Address Pool wajib diisi"}),
+            400,
+        )
+
+    res = client.update_dhcp_server(server_id, name, interface, address_pool, lease_time, disabled)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+@app.route("/api/ip/dhcp-servers/<path:server_id>", methods=["DELETE"])
+@require_auth
+def api_delete_dhcp_server(client: MikrotikRestClient, server_id: str):
+    res = client.delete_dhcp_server(server_id)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+# 4. DHCP LEASES CRUD
 @app.route("/api/ip/dhcp-leases", methods=["GET"])
 @require_auth
 def api_get_dhcp_leases(client: MikrotikRestClient):
@@ -380,16 +534,21 @@ def api_add_dhcp_lease(client: MikrotikRestClient):
         )
 
     res = client.add_static_lease(address, mac, comment)
-    return jsonify(res)
+    status_code = 201 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
-@app.route("/api/ip/dhcp-leases/<path:lease_id>", methods=["DELETE"])
+@app.route("/api/ip/dhcp-leases/<path:lease_id>", methods=["GET"])
 @require_auth
-def api_delete_dhcp_lease(client: MikrotikRestClient, lease_id: str):
-    res = client.delete_dhcp_lease(lease_id)
-    return jsonify(res)
+def api_get_single_dhcp_lease(client: MikrotikRestClient, lease_id: str):
+    leases = client.get_dhcp_leases()
+    matched = next((l for l in leases if str(l.get(".id")) == str(lease_id)), None)
+    if matched:
+        return jsonify({"success": True, "lease": matched})
+    return jsonify({"success": False, "error": "DHCP Lease tidak ditemukan"}), 404
 
 
+@app.route("/api/ip/dhcp-leases/<path:lease_id>", methods=["PATCH", "PUT"])
 @app.route("/api/ip/dhcp-leases/<path:lease_id>/update", methods=["POST"])
 @require_auth
 def api_update_dhcp_lease(client: MikrotikRestClient, lease_id: str):
@@ -400,10 +559,19 @@ def api_update_dhcp_lease(client: MikrotikRestClient, lease_id: str):
     if not address or not mac:
         return jsonify({"success": False, "error": "IP Address dan MAC Address wajib diisi"}), 400
     res = client.update_dhcp_lease(lease_id, address, mac, comment)
-    return jsonify(res)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
-# 4. IP POOLS
+@app.route("/api/ip/dhcp-leases/<path:lease_id>", methods=["DELETE"])
+@require_auth
+def api_delete_dhcp_lease(client: MikrotikRestClient, lease_id: str):
+    res = client.delete_dhcp_lease(lease_id)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+# 5. IP POOLS CRUD
 @app.route("/api/ip/pools", methods=["GET"])
 @require_auth
 def api_get_ip_pools(client: MikrotikRestClient):
@@ -420,9 +588,21 @@ def api_add_ip_pool(client: MikrotikRestClient):
     if not name or not ranges:
         return jsonify({"success": False, "error": "Nama Pool dan Range IP wajib diisi"}), 400
     res = client.add_ip_pool(name, ranges)
-    return jsonify(res)
+    status_code = 201 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
+@app.route("/api/ip/pools/<path:pool_id>", methods=["GET"])
+@require_auth
+def api_get_single_ip_pool(client: MikrotikRestClient, pool_id: str):
+    pools = client.get_ip_pools()
+    matched = next((p for p in pools if str(p.get(".id")) == str(pool_id)), None)
+    if matched:
+        return jsonify({"success": True, "pool": matched})
+    return jsonify({"success": False, "error": "IP Pool tidak ditemukan"}), 404
+
+
+@app.route("/api/ip/pools/<path:pool_id>", methods=["PATCH", "PUT"])
 @app.route("/api/ip/pools/<path:pool_id>/update", methods=["POST"])
 @require_auth
 def api_update_ip_pool(client: MikrotikRestClient, pool_id: str):
@@ -432,17 +612,19 @@ def api_update_ip_pool(client: MikrotikRestClient, pool_id: str):
     if not name or not ranges:
         return jsonify({"success": False, "error": "Nama Pool dan Range IP wajib diisi"}), 400
     res = client.update_ip_pool(pool_id, name, ranges)
-    return jsonify(res)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
 @app.route("/api/ip/pools/<path:pool_id>", methods=["DELETE"])
 @require_auth
 def api_delete_ip_pool(client: MikrotikRestClient, pool_id: str):
     res = client.delete_ip_pool(pool_id)
-    return jsonify(res)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
-# 5. DNS
+# 6. DNS SETTINGS & DNS STATIC RECORDS (DOMAIN MAPPING)
 @app.route("/api/ip/dns", methods=["GET"])
 @require_auth
 def api_get_dns(client: MikrotikRestClient):
@@ -450,17 +632,78 @@ def api_get_dns(client: MikrotikRestClient):
     return jsonify({"success": True, "dns": dns})
 
 
-@app.route("/api/ip/dns", methods=["POST"])
+@app.route("/api/ip/dns", methods=["POST", "PUT", "PATCH"])
 @require_auth
 def api_update_dns(client: MikrotikRestClient):
     data = request.get_json() or {}
     servers = data.get("servers", "").strip()
     allow_remote = bool(data.get("allow_remote_requests", True))
     res = client.set_dns(servers, allow_remote)
-    return jsonify(res)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
-# 6. FIREWALL FILTER & NAT
+@app.route("/api/ip/dns/static", methods=["GET"])
+@require_auth
+def api_get_dns_static(client: MikrotikRestClient):
+    records = client.get_dns_static()
+    return jsonify({"success": True, "records": records})
+
+
+@app.route("/api/ip/dns/static", methods=["POST"])
+@require_auth
+def api_add_dns_static(client: MikrotikRestClient):
+    data = request.get_json() or {}
+    name = data.get("name", "").strip()
+    address = data.get("address", "").strip()
+    ttl = data.get("ttl", "1d").strip()
+    comment = data.get("comment", "").strip()
+
+    if not name or not address:
+        return jsonify({"success": False, "error": "Nama Domain/Host dan IP Address tujuan wajib diisi"}), 400
+
+    res = client.add_dns_static(name, address, ttl, comment)
+    status_code = 201 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+@app.route("/api/ip/dns/static/<path:dns_id>", methods=["GET"])
+@require_auth
+def api_get_single_dns_static(client: MikrotikRestClient, dns_id: str):
+    records = client.get_dns_static()
+    matched = next((r for r in records if str(r.get(".id")) == str(dns_id)), None)
+    if matched:
+        return jsonify({"success": True, "record": matched})
+    return jsonify({"success": False, "error": "DNS Static record tidak ditemukan"}), 404
+
+
+@app.route("/api/ip/dns/static/<path:dns_id>", methods=["PATCH", "PUT"])
+@app.route("/api/ip/dns/static/<path:dns_id>/update", methods=["POST"])
+@require_auth
+def api_update_dns_static(client: MikrotikRestClient, dns_id: str):
+    data = request.get_json() or {}
+    name = data.get("name", "").strip()
+    address = data.get("address", "").strip()
+    ttl = data.get("ttl", "1d").strip()
+    comment = data.get("comment", "").strip()
+
+    if not name or not address:
+        return jsonify({"success": False, "error": "Nama Domain/Host dan IP Address tujuan wajib diisi"}), 400
+
+    res = client.update_dns_static(dns_id, name, address, ttl, comment)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+@app.route("/api/ip/dns/static/<path:dns_id>", methods=["DELETE"])
+@require_auth
+def api_delete_dns_static(client: MikrotikRestClient, dns_id: str):
+    res = client.delete_dns_static(dns_id)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+# 7. FIREWALL FILTER & NAT CRUD
 @app.route("/api/firewall/filters", methods=["GET"])
 @require_auth
 def api_get_firewall_filters(client: MikrotikRestClient):
@@ -478,16 +721,21 @@ def api_add_firewall_filter(client: MikrotikRestClient):
     port = data.get("port", "").strip()
     comment = data.get("comment", "").strip()
     res = client.add_firewall_filter(chain, action, protocol, port, comment)
-    return jsonify(res)
+    status_code = 201 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
-@app.route("/api/firewall/filters/<path:rule_id>", methods=["DELETE"])
+@app.route("/api/firewall/filters/<path:rule_id>", methods=["GET"])
 @require_auth
-def api_delete_firewall_filter(client: MikrotikRestClient, rule_id: str):
-    res = client.delete_firewall_rule("filter", rule_id)
-    return jsonify(res)
+def api_get_single_firewall_filter(client: MikrotikRestClient, rule_id: str):
+    rules = client.get_firewall_filters()
+    matched = next((r for r in rules if str(r.get(".id")) == str(rule_id)), None)
+    if matched:
+        return jsonify({"success": True, "rule": matched})
+    return jsonify({"success": False, "error": "Firewall Filter rule tidak ditemukan"}), 404
 
 
+@app.route("/api/firewall/filters/<path:rule_id>", methods=["PATCH", "PUT"])
 @app.route("/api/firewall/filters/<path:rule_id>/update", methods=["POST"])
 @require_auth
 def api_update_firewall_filter(client: MikrotikRestClient, rule_id: str):
@@ -498,7 +746,16 @@ def api_update_firewall_filter(client: MikrotikRestClient, rule_id: str):
     port = data.get("port", "").strip()
     comment = data.get("comment", "").strip()
     res = client.update_firewall_filter(rule_id, chain, action, protocol, port, comment)
-    return jsonify(res)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+@app.route("/api/firewall/filters/<path:rule_id>", methods=["DELETE"])
+@require_auth
+def api_delete_firewall_filter(client: MikrotikRestClient, rule_id: str):
+    res = client.delete_firewall_rule("filter", rule_id)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
 @app.route("/api/firewall/nats", methods=["GET"])
@@ -518,16 +775,21 @@ def api_add_firewall_nat(client: MikrotikRestClient):
     to_addresses = data.get("to_addresses", "").strip()
     comment = data.get("comment", "").strip()
     res = client.add_firewall_nat(chain, action, out_interface, to_addresses, comment)
-    return jsonify(res)
+    status_code = 201 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
-@app.route("/api/firewall/nats/<path:rule_id>", methods=["DELETE"])
+@app.route("/api/firewall/nats/<path:rule_id>", methods=["GET"])
 @require_auth
-def api_delete_firewall_nat(client: MikrotikRestClient, rule_id: str):
-    res = client.delete_firewall_rule("nat", rule_id)
-    return jsonify(res)
+def api_get_single_firewall_nat(client: MikrotikRestClient, rule_id: str):
+    rules = client.get_firewall_nats()
+    matched = next((r for r in rules if str(r.get(".id")) == str(rule_id)), None)
+    if matched:
+        return jsonify({"success": True, "rule": matched})
+    return jsonify({"success": False, "error": "Firewall NAT rule tidak ditemukan"}), 404
 
 
+@app.route("/api/firewall/nats/<path:rule_id>", methods=["PATCH", "PUT"])
 @app.route("/api/firewall/nats/<path:rule_id>/update", methods=["POST"])
 @require_auth
 def api_update_firewall_nat(client: MikrotikRestClient, rule_id: str):
@@ -538,15 +800,40 @@ def api_update_firewall_nat(client: MikrotikRestClient, rule_id: str):
     to_addresses = data.get("to_addresses", "").strip()
     comment = data.get("comment", "").strip()
     res = client.update_firewall_nat(rule_id, chain, action, out_interface, to_addresses, comment)
-    return jsonify(res)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
-# 7. HOTSPOT
+@app.route("/api/firewall/nats/<path:rule_id>", methods=["DELETE"])
+@require_auth
+def api_delete_firewall_nat(client: MikrotikRestClient, rule_id: str):
+    res = client.delete_firewall_rule("nat", rule_id)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+# 8. HOTSPOT CRUD & ACTIVE SESSION MANAGEMENT
 @app.route("/api/hotspot/active", methods=["GET"])
 @require_auth
 def api_get_hotspot_active(client: MikrotikRestClient):
     active = client.get_hotspot_active()
     return jsonify({"success": True, "active": active})
+
+
+@app.route("/api/hotspot/active/<path:active_id>", methods=["DELETE"])
+@app.route("/api/hotspot/active/<path:active_id>/kick", methods=["POST"])
+@require_auth
+def api_kick_hotspot_active(client: MikrotikRestClient, active_id: str):
+    res = client.delete_hotspot_active(active_id)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+@app.route("/api/hotspot/profiles", methods=["GET"])
+@require_auth
+def api_get_hotspot_profiles(client: MikrotikRestClient):
+    profiles = client.get_hotspot_profiles()
+    return jsonify({"success": True, "profiles": profiles})
 
 
 @app.route("/api/hotspot/users", methods=["GET"])
@@ -567,9 +854,21 @@ def api_add_hotspot_user(client: MikrotikRestClient):
     if not name or not password:
         return jsonify({"success": False, "error": "Username dan Password wajib diisi"}), 400
     res = client.add_hotspot_user(name, password, profile, comment)
-    return jsonify(res)
+    status_code = 201 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
+@app.route("/api/hotspot/users/<path:user_id>", methods=["GET"])
+@require_auth
+def api_get_single_hotspot_user(client: MikrotikRestClient, user_id: str):
+    users = client.get_hotspot_users()
+    matched = next((u for u in users if str(u.get(".id")) == str(user_id)), None)
+    if matched:
+        return jsonify({"success": True, "user": matched})
+    return jsonify({"success": False, "error": "Hotspot user tidak ditemukan"}), 404
+
+
+@app.route("/api/hotspot/users/<path:user_id>", methods=["PATCH", "PUT"])
 @app.route("/api/hotspot/users/<path:user_id>/update", methods=["POST"])
 @require_auth
 def api_update_hotspot_user(client: MikrotikRestClient, user_id: str):
@@ -581,18 +880,27 @@ def api_update_hotspot_user(client: MikrotikRestClient, user_id: str):
     if not name:
         return jsonify({"success": False, "error": "Username wajib diisi"}), 400
     res = client.update_hotspot_user(user_id, name, password, profile, comment)
-    return jsonify(res)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
 @app.route("/api/hotspot/users/<path:user_id>", methods=["DELETE"])
 @require_auth
 def api_delete_hotspot_user(client: MikrotikRestClient, user_id: str):
     res = client.delete_hotspot_user(user_id)
-    return jsonify(res)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
-# 8. SYSTEM (IDENTITY & REBOOT)
-@app.route("/api/system/identity", methods=["POST"])
+# 9. SYSTEM (IDENTITY & REBOOT)
+@app.route("/api/system/identity", methods=["GET"])
+@require_auth
+def api_get_identity(client: MikrotikRestClient):
+    ident = client.get_identity()
+    return jsonify({"success": True, "identity": ident.get("name", "MikroTik")})
+
+
+@app.route("/api/system/identity", methods=["POST", "PUT", "PATCH"])
 @require_auth
 def api_set_identity(client: MikrotikRestClient):
     data = request.get_json() or {}
@@ -602,14 +910,16 @@ def api_set_identity(client: MikrotikRestClient):
     res = client.set_identity(name)
     if res.get("success") and "mikrotik" in session:
         session["mikrotik"]["identity"] = name
-    return jsonify(res)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
 @app.route("/api/system/reboot", methods=["POST"])
 @require_auth
 def api_system_reboot(client: MikrotikRestClient):
     res = client.reboot()
-    return jsonify(res)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
 
 
 if __name__ == "__main__":

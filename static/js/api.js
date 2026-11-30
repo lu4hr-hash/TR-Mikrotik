@@ -6,7 +6,8 @@
 
 /**
  * MIKROTIK REST API CLIENT (FRONTEND CONNECTOR)
- * Berkomunikasi dengan Flask Backend yang mem-proxy ke MikroTik RouterOS v7 REST API.
+ * Berkomunikasi dengan Flask Backend yang merepresentasikan REST API MikroTik RouterOS v7.
+ * Mengikuti standar metode HTTP RESTful: GET, POST (Create), PATCH/PUT (Update), DELETE (Delete).
  */
 
 const API = {
@@ -31,12 +32,12 @@ const API = {
       }
       return data;
     } catch (err) {
-      console.error(`API Error on ${endpoint}:`, err);
+      console.error(`API Error on ${options.method || 'GET'} ${endpoint}:`, err);
       throw err;
     }
   },
 
-  // --- AUTH ---
+  // ==================== AUTH ====================
   login(payload) {
     return this.request('/api/auth/login', {
       method: 'POST',
@@ -52,7 +53,7 @@ const API = {
     return this.request('/api/auth/status');
   },
 
-  // --- DASHBOARD & MONITORING ---
+  // ==================== DASHBOARD & MONITORING ====================
   getDashboardSummary() {
     return this.request('/api/dashboard/summary');
   },
@@ -73,9 +74,20 @@ const API = {
     return this.request(`/api/monitoring/logs?limit=${limit}`);
   },
 
-  // --- INTERFACES ---
+  // ==================== INTERFACES ====================
   getInterfaces() {
     return this.request('/api/interfaces');
+  },
+
+  getInterface(id) {
+    return this.request(`/api/interfaces/${encodeURIComponent(id)}`);
+  },
+
+  updateInterface(id, payload) {
+    return this.request(`/api/interfaces/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
   },
 
   toggleInterface(id, disabled) {
@@ -85,9 +97,13 @@ const API = {
     });
   },
 
-  // --- IP ADDRESSES ---
+  // ==================== IP ADDRESSES ====================
   getIpAddresses() {
     return this.request('/api/ip/addresses');
+  },
+
+  getIpAddress(id) {
+    return this.request(`/api/ip/addresses/${encodeURIComponent(id)}`);
   },
 
   addIpAddress(address, iface, comment) {
@@ -98,8 +114,8 @@ const API = {
   },
 
   updateIpAddress(id, address, iface, comment) {
-    return this.request(`/api/ip/addresses/${encodeURIComponent(id)}/update`, {
-      method: 'POST',
+    return this.request(`/api/ip/addresses/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       body: JSON.stringify({ address, interface: iface, comment })
     });
   },
@@ -110,13 +126,42 @@ const API = {
     });
   },
 
-  // --- DHCP LEASES & POOLS ---
+  // ==================== DHCP SERVERS ====================
   getDhcpServers() {
     return this.request('/api/ip/dhcp-servers');
   },
 
+  getDhcpServer(id) {
+    return this.request(`/api/ip/dhcp-servers/${encodeURIComponent(id)}`);
+  },
+
+  addDhcpServer(payload) {
+    return this.request('/api/ip/dhcp-servers', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  updateDhcpServer(id, payload) {
+    return this.request(`/api/ip/dhcp-servers/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  deleteDhcpServer(id) {
+    return this.request(`/api/ip/dhcp-servers/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    });
+  },
+
+  // ==================== DHCP LEASES ====================
   getDhcpLeases() {
     return this.request('/api/ip/dhcp-leases');
+  },
+
+  getDhcpLease(id) {
+    return this.request(`/api/ip/dhcp-leases/${encodeURIComponent(id)}`);
   },
 
   addDhcpLease(address, mac, comment) {
@@ -127,8 +172,8 @@ const API = {
   },
 
   updateDhcpLease(id, address, mac, comment) {
-    return this.request(`/api/ip/dhcp-leases/${encodeURIComponent(id)}/update`, {
-      method: 'POST',
+    return this.request(`/api/ip/dhcp-leases/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       body: JSON.stringify({ address, mac_address: mac, comment })
     });
   },
@@ -139,8 +184,13 @@ const API = {
     });
   },
 
+  // ==================== IP POOLS ====================
   getIpPools() {
     return this.request('/api/ip/pools');
+  },
+
+  getIpPool(id) {
+    return this.request(`/api/ip/pools/${encodeURIComponent(id)}`);
   },
 
   addIpPool(name, ranges) {
@@ -151,8 +201,8 @@ const API = {
   },
 
   updateIpPool(id, name, ranges) {
-    return this.request(`/api/ip/pools/${encodeURIComponent(id)}/update`, {
-      method: 'POST',
+    return this.request(`/api/ip/pools/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       body: JSON.stringify({ name, ranges })
     });
   },
@@ -163,7 +213,7 @@ const API = {
     });
   },
 
-  // --- DNS ---
+  // ==================== DNS & DNS STATIC (DOMAIN RECORDS) ====================
   getDns() {
     return this.request('/api/ip/dns');
   },
@@ -175,7 +225,35 @@ const API = {
     });
   },
 
-  // --- FIREWALL ---
+  getDnsStatic() {
+    return this.request('/api/ip/dns/static');
+  },
+
+  getSingleDnsStatic(id) {
+    return this.request(`/api/ip/dns/static/${encodeURIComponent(id)}`);
+  },
+
+  addDnsStatic(payload) {
+    return this.request('/api/ip/dns/static', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  updateDnsStatic(id, payload) {
+    return this.request(`/api/ip/dns/static/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  deleteDnsStatic(id) {
+    return this.request(`/api/ip/dns/static/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    });
+  },
+
+  // ==================== FIREWALL FILTERS & NAT ====================
   getFirewallFilters() {
     return this.request('/api/firewall/filters');
   },
@@ -188,8 +266,8 @@ const API = {
   },
 
   updateFirewallFilter(id, payload) {
-    return this.request(`/api/firewall/filters/${encodeURIComponent(id)}/update`, {
-      method: 'POST',
+    return this.request(`/api/firewall/filters/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       body: JSON.stringify(payload)
     });
   },
@@ -212,8 +290,8 @@ const API = {
   },
 
   updateFirewallNat(id, payload) {
-    return this.request(`/api/firewall/nats/${encodeURIComponent(id)}/update`, {
-      method: 'POST',
+    return this.request(`/api/firewall/nats/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       body: JSON.stringify(payload)
     });
   },
@@ -224,9 +302,19 @@ const API = {
     });
   },
 
-  // --- HOTSPOT ---
+  // ==================== HOTSPOT ====================
   getHotspotActive() {
     return this.request('/api/hotspot/active');
+  },
+
+  kickHotspotActive(id) {
+    return this.request(`/api/hotspot/active/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    });
+  },
+
+  getHotspotProfiles() {
+    return this.request('/api/hotspot/profiles');
   },
 
   getHotspotUsers() {
@@ -241,8 +329,8 @@ const API = {
   },
 
   updateHotspotUser(id, payload) {
-    return this.request(`/api/hotspot/users/${encodeURIComponent(id)}/update`, {
-      method: 'POST',
+    return this.request(`/api/hotspot/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
       body: JSON.stringify(payload)
     });
   },
@@ -253,7 +341,11 @@ const API = {
     });
   },
 
-  // --- SYSTEM ---
+  // ==================== SYSTEM ====================
+  getIdentity() {
+    return this.request('/api/system/identity');
+  },
+
   setIdentity(name) {
     return this.request('/api/system/identity', {
       method: 'POST',
