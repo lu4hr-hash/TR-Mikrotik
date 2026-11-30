@@ -3,6 +3,7 @@ MADE BY AI:
 2. Claude Sonnet 4.6 (Thinking)
 3. Claude Opus 4.6 (Thinking)
 4. GPT OSS 120B (Medium)
+5. Gemini 4 Hydrogen (Extra High)
 
 # MikroTik REST API Web Dashboard
 
