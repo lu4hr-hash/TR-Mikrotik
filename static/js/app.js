@@ -24,6 +24,8 @@ const AppState = {
   chartHistoryLength: 20,
   chartsInitialized: false,
   currentInterfaces: [],
+  currentDhcpClients: [],
+  currentDhcpRelays: [],
   logsCache: []
 };
 
@@ -509,6 +511,15 @@ function populateInterfaceSelects(interfaces) {
       }
     });
   }
+
+  // Populate shared datalist untuk input interface di modal DHCP Server / Client / Relay
+  const ifaceList = document.getElementById('iface-names-list');
+  if (ifaceList && interfaces && interfaces.length > 0) {
+    ifaceList.innerHTML = interfaces
+      .filter(i => i.name)
+      .map(i => `<option value="${escapeHtml(i.name)}">${escapeHtml(i.type || 'ether')}</option>`)
+      .join('');
+  }
 }
 
 function changeTrafficInterface(ifaceName) {
@@ -651,9 +662,53 @@ async function fetchLogs() {
   try {
     const data = await API.getLogs(60);
     AppState.logsCache = data.logs || [];
-    renderLogs(AppState.logsCache);
+    renderLogClockBadge(data.clock);
+    const searchVal = document.getElementById('log-search')?.value || '';
+    if (searchVal.trim()) {
+      filterLogs(searchVal);
+    } else {
+      renderLogs(AppState.logsCache);
+    }
   } catch (err) {
     console.error('Error fetching logs:', err);
+  }
+}
+
+function renderLogClockBadge(clock) {
+  const badge = document.getElementById('log-clock-status');
+  if (!badge) return;
+  if (!clock || !clock.router_time) {
+    badge.classList.add('hidden');
+    badge.style.display = '';
+    return;
+  }
+  badge.classList.remove('hidden');
+  if (clock.synced) {
+    badge.className = 'badge-success';
+    badge.style.display = 'inline-block';
+    badge.textContent = `Jam Router Sinkron (${clock.router_time})`;
+  } else {
+    badge.className = 'badge-mode text-amber';
+    badge.style.display = 'inline-block';
+    badge.textContent = `Jam Router: ${clock.router_time} -> Waktu Lokal`;
+  }
+}
+
+async function syncRouterClock() {
+  const now = new Date();
+  const pad = (n) => String(n).padStart(2, '0');
+  const payload = {
+    date: `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`,
+    time: `${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`,
+    timezone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Asia/Jakarta'
+  };
+
+  try {
+    const res = await API.syncClock(payload);
+    showToast(res.message || 'Jam router berhasil disinkronkan!', 'success');
+    await fetchLogs();
+  } catch (err) {
+    showToast(err.message || 'Gagal menyinkronkan jam router', 'error');
   }
 }
 
@@ -672,10 +727,13 @@ function renderLogs(logs) {
     let topicClass = '';
     if (topics.includes('warning')) topicClass = 'warning';
     if (topics.includes('error') || topics.includes('critical')) topicClass = 'error';
+    const rawTitle = (log.time_adjusted && log.raw_time)
+      ? ` title="Waktu asli di router: ${escapeHtml(log.raw_time)}"`
+      : '';
 
     html += `
       <div class="log-entry">
-        <span class="log-time">[${escapeHtml(log.time || '')}]</span>
+        <span class="log-time"${rawTitle}>[${escapeHtml(log.time || '')}]</span>
         <span class="log-topic ${topicClass}">&lt;${escapeHtml(topics)}&gt;</span>
         <span class="log-msg">${escapeHtml(log.message || '')}</span>
       </div>
@@ -719,12 +777,22 @@ async function pollConfigTab() {
       break;
     case 'cfg-dhcp':
       try {
-        const [srvRes, poolsRes] = await Promise.all([
+        const ifaceListEl = document.getElementById('iface-names-list');
+        const needIfaces = ifaceListEl && ifaceListEl.options.length === 0;
+        const [srvRes, poolsRes, cliRes, relayRes, ifacesRes] = await Promise.all([
           API.getDhcpServers(),
-          API.getIpPools()
+          API.getIpPools(),
+          API.getDhcpClients().catch(() => ({ clients: [] })),
+          API.getDhcpRelays().catch(() => ({ relays: [] })),
+          needIfaces ? API.getInterfaces().catch(() => ({ interfaces: [] })) : Promise.resolve(null)
         ]);
         renderDhcpServers(srvRes.servers || []);
         renderIpPools(poolsRes.pools || []);
+        renderDhcpClients(cliRes.clients || []);
+        renderDhcpRelays(relayRes.relays || []);
+        if (ifacesRes && ifacesRes.interfaces) {
+          populateInterfaceSelects(ifacesRes.interfaces);
+        }
       } catch (err) {
         console.error('Error loading DHCP config:', err);
       }
@@ -861,6 +929,94 @@ function renderDhcpServers(servers) {
   tbody.innerHTML = html;
 }
 
+function isRosTrue(val) {
+  const s = String(val || '').toLowerCase();
+  return s === 'true' || s === 'yes';
+}
+
+function renderDhcpClients(clients) {
+  AppState.currentDhcpClients = clients || [];
+  const tbody = document.getElementById('tbody-config-dhcp-clients');
+  if (!tbody) return;
+
+  if (!clients || clients.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center text-muted">Belum ada DHCP Client dikonfigurasi</td></tr>`;
+    return;
+  }
+
+  let html = '';
+  clients.forEach(c => {
+    const isDisabled = isRosTrue(c.disabled);
+    const statusText = isDisabled ? 'Disabled' : (c.status || 'bound');
+    const isBound = !isDisabled && statusText.toLowerCase() === 'bound';
+    const opts = [];
+    if (isRosTrue(c['add-default-route'])) opts.push('Route');
+    if (isRosTrue(c['use-peer-dns'])) opts.push('DNS');
+    if (isRosTrue(c['use-peer-ntp'])) opts.push('NTP');
+
+    html += `
+      <tr>
+        <td>
+          <span class="badge-status ${isBound ? 'active' : 'inactive'}">
+            ${escapeHtml(statusText)}
+          </span>
+        </td>
+        <td><span class="badge-version">${escapeHtml(c.interface || '-')}</span></td>
+        <td><span class="font-mono font-bold text-cyan">${escapeHtml(c.address || '-')}</span></td>
+        <td><span class="font-mono text-muted">${escapeHtml(c.gateway || '-')}</span></td>
+        <td><span class="badge-mode">${escapeHtml(opts.length ? opts.join(', ') : '-')}</span></td>
+        <td class="action-cell">
+          <button class="glass-btn-sm" title="Edit DHCP Client" onclick="openEditDhcpClientModal('${escapeHtml(c['.id'])}')">
+            <i class="fa-solid fa-pen-to-square"></i>
+          </button>
+          <button class="glass-btn-sm btn-danger" title="Hapus DHCP Client" onclick="deleteDhcpClient('${escapeHtml(c['.id'])}')">
+            <i class="fa-solid fa-trash"></i>
+          </button>
+        </td>
+      </tr>
+    `;
+  });
+  tbody.innerHTML = html;
+}
+
+function renderDhcpRelays(relays) {
+  AppState.currentDhcpRelays = relays || [];
+  const tbody = document.getElementById('tbody-config-dhcp-relays');
+  if (!tbody) return;
+
+  if (!relays || relays.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="6" class="text-center text-muted">Belum ada DHCP Relay dikonfigurasi</td></tr>`;
+    return;
+  }
+
+  let html = '';
+  relays.forEach(r => {
+    const isDisabled = isRosTrue(r.disabled);
+    html += `
+      <tr>
+        <td>
+          <span class="badge-status ${isDisabled ? 'inactive' : 'active'}">
+            ${isDisabled ? 'Disabled' : 'Active'}
+          </span>
+        </td>
+        <td><span class="font-mono font-bold text-cyan">${escapeHtml(r.name || '-')}</span></td>
+        <td><span class="badge-version">${escapeHtml(r.interface || '-')}</span></td>
+        <td><span class="font-mono text-purple">${escapeHtml(r['dhcp-server'] || '-')}</span></td>
+        <td><span class="font-mono text-dim">${escapeHtml(r['local-address'] || '0.0.0.0')}</span></td>
+        <td class="action-cell">
+          <button class="glass-btn-sm" title="Edit DHCP Relay" onclick="openEditDhcpRelayModal('${escapeHtml(r['.id'])}')">
+            <i class="fa-solid fa-pen-to-square"></i>
+          </button>
+          <button class="glass-btn-sm btn-danger" title="Hapus DHCP Relay" onclick="deleteDhcpRelay('${escapeHtml(r['.id'])}')">
+            <i class="fa-solid fa-trash"></i>
+          </button>
+        </td>
+      </tr>
+    `;
+  });
+  tbody.innerHTML = html;
+}
+
 function renderIpPools(pools) {
   const tbody = document.getElementById('tbody-config-ip-pools');
   if (!tbody) return;
@@ -897,7 +1053,8 @@ function renderDnsConfig(dns) {
     serversInput.value = dns.servers || '';
   }
   document.getElementById('dns-dynamic').value = dns['dynamic-servers'] || '(Tidak ada dynamic DNS)';
-  document.getElementById('dns-allow-remote').checked = (dns['allow-remote-requests'] === 'yes' || dns['allow-remote-requests'] === true);
+  const allowRemoteVal = String(dns['allow-remote-requests']).toLowerCase();
+  document.getElementById('dns-allow-remote').checked = (allowRemoteVal === 'yes' || allowRemoteVal === 'true');
   document.getElementById('dns-cache-size').textContent = dns['cache-size'] || '-';
   document.getElementById('dns-cache-used').textContent = dns['cache-used'] || '-';
 }
@@ -1002,8 +1159,19 @@ function renderFirewallRules(filters, nats) {
 
 async function pollHotspotTab() {
   try {
-    const activeData = await API.getHotspotActive();
-    const usersData = await API.getHotspotUsers();
+    const [activeData, usersData, profilesData] = await Promise.all([
+      API.getHotspotActive(),
+      API.getHotspotUsers(),
+      API.getHotspotProfiles().catch(() => ({ profiles: [] }))
+    ]);
+
+    const profileList = document.getElementById('hotspot-profile-list');
+    if (profileList && Array.isArray(profilesData.profiles)) {
+      profileList.innerHTML = profilesData.profiles
+        .filter(p => p.name)
+        .map(p => `<option value="${escapeHtml(p.name)}">${escapeHtml(p['rate-limit'] || '')}</option>`)
+        .join('');
+    }
 
     // Render Active
     const tbodyActive = document.getElementById('tbody-hotspot-active');
@@ -1530,6 +1698,141 @@ async function deleteDhcpServer(id) {
     triggerManualRefresh();
   } catch (err) {
     showToast(err.message || 'Gagal menghapus DHCP Server', 'error');
+  }
+}
+
+// --- DHCP Client CRUD ---
+async function submitAddDhcpClient(e) {
+  e.preventDefault();
+  const payload = {
+    interface: document.getElementById('add-dhcpc-interface').value.trim(),
+    add_default_route: document.getElementById('add-dhcpc-route').checked,
+    use_peer_dns: document.getElementById('add-dhcpc-dns').checked,
+    use_peer_ntp: document.getElementById('add-dhcpc-ntp').checked,
+    disabled: document.getElementById('add-dhcpc-disabled').checked,
+    comment: document.getElementById('add-dhcpc-comment').value.trim()
+  };
+
+  try {
+    await API.addDhcpClient(payload);
+    showToast(`DHCP Client pada interface '${payload.interface}' berhasil ditambahkan!`, 'success');
+    closeModal('modal-add-dhcp-client');
+    document.getElementById('form-add-dhcp-client').reset();
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal menambahkan DHCP Client', 'error');
+  }
+}
+
+function openEditDhcpClientModal(id) {
+  const c = (AppState.currentDhcpClients || []).find(item => String(item['.id']) === String(id));
+  if (!c) return;
+  document.getElementById('edit-dhcpc-id').value = c['.id'];
+  document.getElementById('edit-dhcpc-interface').value = c.interface || '';
+  document.getElementById('edit-dhcpc-route').checked = isRosTrue(c['add-default-route']);
+  document.getElementById('edit-dhcpc-dns').checked = isRosTrue(c['use-peer-dns']);
+  document.getElementById('edit-dhcpc-ntp').checked = isRosTrue(c['use-peer-ntp']);
+  document.getElementById('edit-dhcpc-disabled').checked = isRosTrue(c.disabled);
+  document.getElementById('edit-dhcpc-comment').value = c.comment || '';
+  openModal('modal-edit-dhcp-client');
+}
+
+async function submitEditDhcpClient(e) {
+  e.preventDefault();
+  const id = document.getElementById('edit-dhcpc-id').value;
+  const payload = {
+    interface: document.getElementById('edit-dhcpc-interface').value.trim(),
+    add_default_route: document.getElementById('edit-dhcpc-route').checked,
+    use_peer_dns: document.getElementById('edit-dhcpc-dns').checked,
+    use_peer_ntp: document.getElementById('edit-dhcpc-ntp').checked,
+    disabled: document.getElementById('edit-dhcpc-disabled').checked,
+    comment: document.getElementById('edit-dhcpc-comment').value.trim()
+  };
+
+  try {
+    await API.updateDhcpClient(id, payload);
+    showToast(`DHCP Client '${payload.interface}' berhasil diperbarui!`, 'success');
+    closeModal('modal-edit-dhcp-client');
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal memperbarui DHCP Client', 'error');
+  }
+}
+
+async function deleteDhcpClient(id) {
+  if (!confirm('Hapus DHCP Client ini?')) return;
+  try {
+    await API.deleteDhcpClient(id);
+    showToast('DHCP Client berhasil dihapus!', 'success');
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal menghapus DHCP Client', 'error');
+  }
+}
+
+// --- DHCP Relay CRUD ---
+async function submitAddDhcpRelay(e) {
+  e.preventDefault();
+  const payload = {
+    name: document.getElementById('add-dhcpr-name').value.trim(),
+    interface: document.getElementById('add-dhcpr-interface').value.trim(),
+    dhcp_server: document.getElementById('add-dhcpr-server').value.trim(),
+    local_address: document.getElementById('add-dhcpr-local').value.trim() || '0.0.0.0',
+    disabled: document.getElementById('add-dhcpr-disabled').checked
+  };
+
+  try {
+    await API.addDhcpRelay(payload);
+    showToast(`DHCP Relay '${payload.name}' berhasil ditambahkan!`, 'success');
+    closeModal('modal-add-dhcp-relay');
+    document.getElementById('form-add-dhcp-relay').reset();
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal menambahkan DHCP Relay', 'error');
+  }
+}
+
+function openEditDhcpRelayModal(id) {
+  const r = (AppState.currentDhcpRelays || []).find(item => String(item['.id']) === String(id));
+  if (!r) return;
+  document.getElementById('edit-dhcpr-id').value = r['.id'];
+  document.getElementById('edit-dhcpr-name').value = r.name || '';
+  document.getElementById('edit-dhcpr-interface').value = r.interface || '';
+  document.getElementById('edit-dhcpr-server').value = r['dhcp-server'] || '';
+  document.getElementById('edit-dhcpr-local').value = r['local-address'] || '0.0.0.0';
+  document.getElementById('edit-dhcpr-disabled').checked = isRosTrue(r.disabled);
+  openModal('modal-edit-dhcp-relay');
+}
+
+async function submitEditDhcpRelay(e) {
+  e.preventDefault();
+  const id = document.getElementById('edit-dhcpr-id').value;
+  const payload = {
+    name: document.getElementById('edit-dhcpr-name').value.trim(),
+    interface: document.getElementById('edit-dhcpr-interface').value.trim(),
+    dhcp_server: document.getElementById('edit-dhcpr-server').value.trim(),
+    local_address: document.getElementById('edit-dhcpr-local').value.trim() || '0.0.0.0',
+    disabled: document.getElementById('edit-dhcpr-disabled').checked
+  };
+
+  try {
+    await API.updateDhcpRelay(id, payload);
+    showToast(`DHCP Relay '${payload.name}' berhasil diperbarui!`, 'success');
+    closeModal('modal-edit-dhcp-relay');
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal memperbarui DHCP Relay', 'error');
+  }
+}
+
+async function deleteDhcpRelay(id) {
+  if (!confirm('Hapus DHCP Relay ini?')) return;
+  try {
+    await API.deleteDhcpRelay(id);
+    showToast('DHCP Relay berhasil dihapus!', 'success');
+    triggerManualRefresh();
+  } catch (err) {
+    showToast(err.message || 'Gagal menghapus DHCP Relay', 'error');
   }
 }
 

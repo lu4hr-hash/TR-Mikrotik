@@ -8,6 +8,7 @@ import time
 import random
 import requests
 import urllib3
+from datetime import datetime, timedelta
 from typing import Dict, Any, List, Optional, Union
 
 # Nonaktifkan warning SSL self-signed certificate khas MikroTik di lingkungan lab
@@ -57,6 +58,7 @@ class MikrotikRestClient:
         self.session.headers.update(
             {"Content-Type": "application/json", "Accept": "application/json"}
         )
+        self._pre_sync_clock_offset: Optional[timedelta] = None
 
         if self.demo_mode:
             self._init_mock_data()
@@ -89,9 +91,52 @@ class MikrotikRestClient:
                 timeout=self.timeout,
             )
 
-            # Jika PUT ditolak 405 (Method Not Allowed), coba fallback ke POST (beberapa build v7)
-            if method == "PUT" and res.status_code == 405:
-                res = self.session.post(url=url, json=json_data, params=params, timeout=self.timeout)
+            # Fallback otomatis ke RouterOS RPC command (/add, /set, /remove) jika HTTP REST
+            # ditolak dengan 405 atau 400 "missing or invalid resource identifier" (RouterOS 7.23+)
+            err_lower = res.text.lower() if res.text else ""
+            needs_rpc_fallback = (
+                res.status_code == 405
+                or (
+                    res.status_code == 400
+                    and (
+                        "missing or invalid resource identifier" in err_lower
+                        or "no such command" in err_lower
+                    )
+                )
+            )
+            if needs_rpc_fallback:
+                clean_url = url.rstrip("/")
+                if method == "PUT" and not clean_url.endswith("/add"):
+                    res = self.session.request(
+                        method="POST",
+                        url=f"{clean_url}/add",
+                        json=json_data,
+                        params=params,
+                        timeout=self.timeout,
+                    )
+                elif method in ("PATCH", "DELETE") and "/" in endpoint.strip("/"):
+                    menu_url, last_seg = clean_url.rsplit("/", 1)
+                    if last_seg.startswith("*"):
+                        rpc_cmd = "set" if method == "PATCH" else "remove"
+                        rpc_payload = dict(json_data) if (method == "PATCH" and json_data) else {}
+                        rpc_payload[".id"] = last_seg
+                        res = self.session.request(
+                            method="POST",
+                            url=f"{menu_url}/{rpc_cmd}",
+                            json=rpc_payload,
+                            params=params,
+                            timeout=self.timeout,
+                        )
+                        if res.status_code == 400 and "numbers" in (res.text or "").lower():
+                            rpc_payload.pop(".id", None)
+                            rpc_payload["numbers"] = last_seg
+                            res = self.session.request(
+                                method="POST",
+                                url=f"{menu_url}/{rpc_cmd}",
+                                json=rpc_payload,
+                                params=params,
+                                timeout=self.timeout,
+                            )
 
             # RouterOS v7 mengembalikan 200, 201 (Created), atau 204 (No Content) untuk sukses
             if res.status_code in (200, 201, 204):
@@ -141,6 +186,27 @@ class MikrotikRestClient:
             }
         except Exception as e:
             return {"success": False, "status_code": 0, "error": str(e)}
+
+    def _update_singleton(
+        self, endpoint: str, json_data: Dict[str, Any]
+    ) -> Dict[str, Any]:
+        """
+        Update menu singleton RouterOS v7 (mis. /system/identity dan /ip/dns)
+        yang tidak memiliki .id record.
+        RouterOS v7 terbaru (seperti v7.23+) membutuhkan POST /<menu>/set,
+        sedangkan build lain dapat memakai PATCH /<menu>.
+        """
+        base = f"/{endpoint.strip('/')}"
+        res = self._request("POST", f"{base}/set", json_data=json_data)
+        if res.get("success"):
+            return res
+
+        # Fallback ke PATCH jika build RouterOS tidak menerima /set
+        if res.get("status_code") in (400, 404, 405):
+            patch_res = self._request("PATCH", base, json_data=json_data)
+            if patch_res.get("success"):
+                return patch_res
+        return res
 
     # ==================== TEST & AUTHENTICATION ====================
 
@@ -200,11 +266,13 @@ class MikrotikRestClient:
         return res.get("data", {"name": "MikroTik"}) if res.get("success") else {"name": "MikroTik"}
 
     def set_identity(self, name: str) -> Dict[str, Any]:
-        """PATCH /rest/system/identity"""
+        """POST /rest/system/identity/set (fallback PATCH /rest/system/identity)"""
         if self.demo_mode:
             self.mock_identity["name"] = name
             return {"success": True, "name": name}
-        res = self._request("PATCH", "/system/identity", json_data={"name": name})
+        res = self._update_singleton("/system/identity", {"name": name})
+        if res.get("success"):
+            return {"success": True, "name": name, "data": res.get("data", {})}
         return res
 
     def get_routerboard(self) -> Dict[str, Any]:
@@ -218,10 +286,54 @@ class MikrotikRestClient:
         """POST /rest/system/reboot"""
         if self.demo_mode:
             return {"success": True, "message": "Perintah reboot berhasil dieksekusi (Simulasi Lab)"}
-        res = self._request("POST", "/system/reboot")
+        res = self._request("POST", "/system/reboot", json_data={})
         if res.get("success"):
             return {"success": True, "message": "Perintah reboot berhasil dikirim ke router"}
         return {"success": False, "error": res.get("error", "Gagal melakukan reboot")}
+
+    def get_clock(self) -> Dict[str, Any]:
+        """GET /rest/system/clock"""
+        if self.demo_mode:
+            now = datetime.now()
+            if not getattr(self, "mock_clock", None):
+                self.mock_clock = {
+                    "date": now.strftime("%Y-%m-%d"),
+                    "time": now.strftime("%H:%M:%S"),
+                    "time-zone-name": "Asia/Jakarta",
+                    "gmt-offset": "+07:00",
+                    "time-zone-autodetect": "false",
+                }
+            return self.mock_clock
+        res = self._request("GET", "/system/clock")
+        return res.get("data", {}) if res.get("success") else {}
+
+    def set_clock(
+        self, date_str: str, time_str: str, timezone_name: str = ""
+    ) -> Dict[str, Any]:
+        """POST /rest/system/clock/set (fallback PATCH /rest/system/clock)"""
+        payload: Dict[str, Any] = {
+            "date": date_str.strip(),
+            "time": time_str.strip(),
+        }
+        if timezone_name and timezone_name.strip():
+            payload["time-zone-autodetect"] = "false"
+            payload["time-zone-name"] = timezone_name.strip()
+
+        if self.demo_mode:
+            self.mock_clock["date"] = payload["date"]
+            self.mock_clock["time"] = payload["time"]
+            if timezone_name:
+                self.mock_clock["time-zone-name"] = timezone_name.strip()
+            return {"success": True, "clock": self.mock_clock}
+
+        res = self._update_singleton("/system/clock", payload)
+        # Jika RouterOS menolak nama timezone tertentu, coba set date & time saja
+        if not res.get("success") and "time-zone-name" in payload:
+            fallback_payload = {"date": payload["date"], "time": payload["time"]}
+            fallback_res = self._update_singleton("/system/clock", fallback_payload)
+            if fallback_res.get("success"):
+                return fallback_res
+        return res
 
     # ==================== 2. INTERFACES (CRUD) ====================
 
@@ -474,6 +586,200 @@ class MikrotikRestClient:
             return {"success": True}
         return self._request("DELETE", f"/ip/dhcp-server/{server_id}")
 
+    # ==================== 4B. DHCP CLIENT (CRUD) ====================
+
+    def get_dhcp_clients(self) -> List[Dict[str, Any]]:
+        """GET /rest/ip/dhcp-client (Read All)"""
+        if self.demo_mode:
+            return self.mock_dhcp_clients
+        res = self._request("GET", "/ip/dhcp-client")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
+
+    def add_dhcp_client(
+        self,
+        interface: str,
+        add_default_route: bool = True,
+        use_peer_dns: bool = True,
+        use_peer_ntp: bool = True,
+        disabled: bool = False,
+        comment: str = "",
+    ) -> Dict[str, Any]:
+        """PUT /rest/ip/dhcp-client (Create)"""
+        payload: Dict[str, Any] = {
+            "interface": interface,
+            "add-default-route": "yes" if add_default_route else "no",
+            "use-peer-dns": "yes" if use_peer_dns else "no",
+            "use-peer-ntp": "yes" if use_peer_ntp else "no",
+            "disabled": "true" if disabled else "false",
+        }
+        if comment:
+            payload["comment"] = comment
+
+        if self.demo_mode:
+            new_item = {
+                ".id": f"*{len(self.mock_dhcp_clients) + 1:x}",
+                "interface": interface,
+                "add-default-route": payload["add-default-route"],
+                "use-peer-dns": payload["use-peer-dns"],
+                "use-peer-ntp": payload["use-peer-ntp"],
+                "status": "stopped" if disabled else "bound",
+                "address": "" if disabled else "192.168.1.105/24",
+                "gateway": "" if disabled else "192.168.1.1",
+                "disabled": "true" if disabled else "false",
+                "comment": comment,
+            }
+            self.mock_dhcp_clients.append(new_item)
+            return {"success": True, "data": new_item}
+
+        return self._request("PUT", "/ip/dhcp-client", json_data=payload)
+
+    def update_dhcp_client(
+        self,
+        client_id: str,
+        interface: Optional[str] = None,
+        add_default_route: Optional[bool] = None,
+        use_peer_dns: Optional[bool] = None,
+        use_peer_ntp: Optional[bool] = None,
+        disabled: Optional[bool] = None,
+        comment: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """PATCH /rest/ip/dhcp-client/{id} (Update)"""
+        payload: Dict[str, Any] = {}
+        if interface:
+            payload["interface"] = interface
+        if add_default_route is not None:
+            payload["add-default-route"] = "yes" if add_default_route else "no"
+        if use_peer_dns is not None:
+            payload["use-peer-dns"] = "yes" if use_peer_dns else "no"
+        if use_peer_ntp is not None:
+            payload["use-peer-ntp"] = "yes" if use_peer_ntp else "no"
+        if disabled is not None:
+            payload["disabled"] = "true" if disabled else "false"
+        if comment is not None:
+            payload["comment"] = comment
+
+        if self.demo_mode:
+            for item in self.mock_dhcp_clients:
+                if item.get(".id") == client_id:
+                    if interface:
+                        item["interface"] = interface
+                    if add_default_route is not None:
+                        item["add-default-route"] = payload["add-default-route"]
+                    if use_peer_dns is not None:
+                        item["use-peer-dns"] = payload["use-peer-dns"]
+                    if use_peer_ntp is not None:
+                        item["use-peer-ntp"] = payload["use-peer-ntp"]
+                    if disabled is not None:
+                        item["disabled"] = payload["disabled"]
+                        item["status"] = "stopped" if disabled else "bound"
+                    if comment is not None:
+                        item["comment"] = comment
+                    return {"success": True, "data": item}
+            return {"success": False, "error": "DHCP Client tidak ditemukan"}
+
+        return self._request("PATCH", f"/ip/dhcp-client/{client_id}", json_data=payload)
+
+    def delete_dhcp_client(self, client_id: str) -> Dict[str, Any]:
+        """DELETE /rest/ip/dhcp-client/{id} (Delete)"""
+        if self.demo_mode:
+            self.mock_dhcp_clients = [
+                c for c in self.mock_dhcp_clients if c.get(".id") != client_id
+            ]
+            return {"success": True}
+        return self._request("DELETE", f"/ip/dhcp-client/{client_id}")
+
+    # ==================== 4C. DHCP RELAY (CRUD) ====================
+
+    def get_dhcp_relays(self) -> List[Dict[str, Any]]:
+        """GET /rest/ip/dhcp-relay (Read All)"""
+        if self.demo_mode:
+            return self.mock_dhcp_relays
+        res = self._request("GET", "/ip/dhcp-relay")
+        data = res.get("data", [])
+        return data if isinstance(data, list) else []
+
+    def add_dhcp_relay(
+        self,
+        name: str,
+        interface: str,
+        dhcp_server: str,
+        local_address: str = "0.0.0.0",
+        disabled: bool = False,
+    ) -> Dict[str, Any]:
+        """PUT /rest/ip/dhcp-relay (Create)"""
+        payload: Dict[str, Any] = {
+            "name": name,
+            "interface": interface,
+            "dhcp-server": dhcp_server,
+            "disabled": "true" if disabled else "false",
+        }
+        if local_address:
+            payload["local-address"] = local_address
+
+        if self.demo_mode:
+            new_item = {
+                ".id": f"*{len(self.mock_dhcp_relays) + 1:x}",
+                "name": name,
+                "interface": interface,
+                "dhcp-server": dhcp_server,
+                "local-address": local_address or "0.0.0.0",
+                "disabled": "true" if disabled else "false",
+            }
+            self.mock_dhcp_relays.append(new_item)
+            return {"success": True, "data": new_item}
+
+        return self._request("PUT", "/ip/dhcp-relay", json_data=payload)
+
+    def update_dhcp_relay(
+        self,
+        relay_id: str,
+        name: Optional[str] = None,
+        interface: Optional[str] = None,
+        dhcp_server: Optional[str] = None,
+        local_address: Optional[str] = None,
+        disabled: Optional[bool] = None,
+    ) -> Dict[str, Any]:
+        """PATCH /rest/ip/dhcp-relay/{id} (Update)"""
+        payload: Dict[str, Any] = {}
+        if name:
+            payload["name"] = name
+        if interface:
+            payload["interface"] = interface
+        if dhcp_server:
+            payload["dhcp-server"] = dhcp_server
+        if local_address is not None:
+            payload["local-address"] = local_address or "0.0.0.0"
+        if disabled is not None:
+            payload["disabled"] = "true" if disabled else "false"
+
+        if self.demo_mode:
+            for item in self.mock_dhcp_relays:
+                if item.get(".id") == relay_id:
+                    if name:
+                        item["name"] = name
+                    if interface:
+                        item["interface"] = interface
+                    if dhcp_server:
+                        item["dhcp-server"] = dhcp_server
+                    if local_address is not None:
+                        item["local-address"] = local_address or "0.0.0.0"
+                    if disabled is not None:
+                        item["disabled"] = payload["disabled"]
+                    return {"success": True, "data": item}
+            return {"success": False, "error": "DHCP Relay tidak ditemukan"}
+
+        return self._request("PATCH", f"/ip/dhcp-relay/{relay_id}", json_data=payload)
+
+    def delete_dhcp_relay(self, relay_id: str) -> Dict[str, Any]:
+        """DELETE /rest/ip/dhcp-relay/{id} (Delete)"""
+        if self.demo_mode:
+            self.mock_dhcp_relays = [
+                r for r in self.mock_dhcp_relays if r.get(".id") != relay_id
+            ]
+            return {"success": True}
+        return self._request("DELETE", f"/ip/dhcp-relay/{relay_id}")
+
     # ==================== 5. DHCP LEASES (CRUD) ====================
 
     def get_dhcp_leases(self) -> List[Dict[str, Any]]:
@@ -602,7 +908,7 @@ class MikrotikRestClient:
         return res.get("data", {}) if res.get("success") else {}
 
     def set_dns(self, servers: str, allow_remote_requests: bool = True) -> Dict[str, Any]:
-        """PATCH /rest/ip/dns (Update DNS Settings)"""
+        """POST /rest/ip/dns/set (fallback PATCH /rest/ip/dns)"""
         payload = {
             "servers": servers,
             "allow-remote-requests": "yes" if allow_remote_requests else "no",
@@ -611,7 +917,7 @@ class MikrotikRestClient:
             self.mock_dns["servers"] = servers
             self.mock_dns["allow-remote-requests"] = payload["allow-remote-requests"]
             return {"success": True, "dns": self.mock_dns}
-        return self._request("PATCH", "/ip/dns", json_data=payload)
+        return self._update_singleton("/ip/dns", payload)
 
     def get_dns_static(self) -> List[Dict[str, Any]]:
         """GET /rest/ip/dns/static (Read DNS Static Records)"""
@@ -746,9 +1052,9 @@ class MikrotikRestClient:
     ) -> Dict[str, Any]:
         """PATCH /rest/ip/firewall/filter/{id} (Update)"""
         payload = {"chain": chain, "action": action}
-        if protocol is not None:
+        if protocol:
             payload["protocol"] = protocol
-        if port is not None:
+        if port:
             payload["dst-port"] = port
         if comment is not None:
             payload["comment"] = comment
@@ -819,9 +1125,9 @@ class MikrotikRestClient:
     ) -> Dict[str, Any]:
         """PATCH /rest/ip/firewall/nat/{id} (Update)"""
         payload = {"chain": chain, "action": action}
-        if out_interface is not None:
+        if out_interface:
             payload["out-interface"] = out_interface
-        if to_addresses is not None:
+        if to_addresses:
             payload["to-addresses"] = to_addresses
         if comment is not None:
             payload["comment"] = comment
@@ -970,11 +1276,152 @@ class MikrotikRestClient:
             return list(reversed(data[-limit:]))
         return []
 
+    @staticmethod
+    def _parse_ros_datetime(
+        raw_str: str, fallback_date: Optional[str] = None
+    ) -> Optional[datetime]:
+        """Parse berbagai format timestamp RouterOS v7 (ISO, jan/02/2026, jam saja)."""
+        if not raw_str:
+            return None
+        s = str(raw_str).strip()
+        if not s:
+            return None
+
+        # 1. ISO penuh: 2026-07-29 13:06:21
+        for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
+            try:
+                return datetime.strptime(s[:19], fmt)
+            except ValueError:
+                pass
+
+        # 2. Format bulan teks RouterOS: jul/29/2026 13:06:21
+        try:
+            parts = s.split()
+            if len(parts) == 2 and "/" in parts[0]:
+                d_parts = parts[0].split("/")
+                if len(d_parts) == 3:
+                    return datetime.strptime(
+                        f"{d_parts[0].title()}/{d_parts[1]}/{d_parts[2]} {parts[1]}",
+                        "%b/%d/%Y %H:%M:%S",
+                    )
+                if len(d_parts) == 2:
+                    year = datetime.now().year
+                    if fallback_date and len(fallback_date) >= 4 and fallback_date[:4].isdigit():
+                        year = int(fallback_date[:4])
+                    return datetime.strptime(
+                        f"{d_parts[0].title()}/{d_parts[1]}/{year} {parts[1]}",
+                        "%b/%d/%Y %H:%M:%S",
+                    )
+        except ValueError:
+            pass
+
+        # 3. Jam saja: 13:06:21 (log hari yang sama pada build RouterOS tertentu)
+        if len(s) == 8 and s.count(":") == 2:
+            base_date = None
+            if fallback_date:
+                fb = str(fallback_date).strip()
+                for dfmt in ("%Y-%m-%d", "%b/%d/%Y"):
+                    try:
+                        fb_in = fb.title() if dfmt == "%b/%d/%Y" else fb
+                        base_date = datetime.strptime(fb_in, dfmt).date()
+                        break
+                    except ValueError:
+                        pass
+            if base_date is None:
+                base_date = datetime.now().date()
+            try:
+                t_obj = datetime.strptime(s, "%H:%M:%S").time()
+                return datetime.combine(base_date, t_obj)
+            except ValueError:
+                pass
+
+        return None
+
+    def get_synced_logs(
+        self, limit: int = 50, client_now_iso: Optional[str] = None
+    ) -> Dict[str, Any]:
+        """
+        Ambil log RouterOS beserta normalisasi waktu terhadap jam lokal aktual.
+        Mengatasi router tanpa baterai RTC (mis. RB941-2nD) yang jamnya tertinggal.
+        """
+        raw_logs = self.get_logs(limit=limit)
+
+        reference_now = datetime.now()
+        if client_now_iso:
+            parsed_client = self._parse_ros_datetime(client_now_iso.replace("T", " "))
+            if parsed_client:
+                reference_now = parsed_client
+
+        clock_data = self.get_clock()
+        r_date = str(clock_data.get("date", "")).strip()
+        r_time = str(clock_data.get("time", "")).strip()
+        router_dt = self._parse_ros_datetime(f"{r_date} {r_time}".strip())
+
+        is_synced = True
+        offset: Optional[timedelta] = None
+        offset_seconds = 0
+
+        if router_dt is not None:
+            diff = reference_now - router_dt
+            offset_seconds = int(round(diff.total_seconds()))
+            if abs(offset_seconds) > 60:
+                is_synced = False
+                offset = diff
+                self._pre_sync_clock_offset = diff
+
+        normalized_logs: List[Dict[str, Any]] = []
+        for entry in raw_logs:
+            item = dict(entry)
+            raw_time = str(item.get("time", "")).strip()
+            log_dt = self._parse_ros_datetime(raw_time, fallback_date=r_date)
+            adjusted = False
+
+            if log_dt is not None:
+                final_dt = log_dt
+                if not is_synced and offset is not None:
+                    # Jika jam router belum sinkron, koreksi log yg selisihnya > 2 menit dari waktu lokal
+                    if abs((reference_now - log_dt).total_seconds()) > 120:
+                        final_dt = log_dt + offset
+                        adjusted = True
+                elif is_synced and self._pre_sync_clock_offset is not None:
+                    # Setelah user klik sinkronisasi jam, log lama di buffer RAM masih bawa tanggal lama
+                    if abs((reference_now - log_dt).total_seconds()) > 3600:
+                        final_dt = log_dt + self._pre_sync_clock_offset
+                        adjusted = True
+
+                item["raw_time"] = raw_time
+                item["time_adjusted"] = adjusted
+                item["time"] = final_dt.strftime("%Y-%m-%d %H:%M:%S")
+            else:
+                item["raw_time"] = raw_time
+                item["time_adjusted"] = False
+
+            normalized_logs.append(item)
+
+        return {
+            "logs": normalized_logs,
+            "clock": {
+                "router_time": router_dt.strftime("%Y-%m-%d %H:%M:%S") if router_dt else None,
+                "local_time": reference_now.strftime("%Y-%m-%d %H:%M:%S"),
+                "timezone": clock_data.get("time-zone-name", "-"),
+                "synced": is_synced,
+                "offset_seconds": offset_seconds,
+            },
+        }
+
     # ==================== SIMULATION / MOCK DATA ENGINE ====================
 
     def _init_mock_data(self):
         """Membuat data realistis dan stateful untuk pengujian simulasi lab TR"""
         self.mock_identity = {"name": "Lab-MikroTik-RouterOS"}
+        now_dt = datetime.now()
+        self.mock_clock = {
+            "date": now_dt.strftime("%Y-%m-%d"),
+            "time": now_dt.strftime("%H:%M:%S"),
+            "time-zone-name": "Asia/Jakarta",
+            "gmt-offset": "+07:00",
+            "time-zone-autodetect": "false",
+        }
         self.mock_routerboard = {
             "routerboard": "true",
             "model": "RB4011iGS+5HacQ2HnD-IN",
@@ -1099,6 +1546,30 @@ class MikrotikRestClient:
                 "address-pool": "pool-hotspot",
                 "disabled": "false",
             },
+        ]
+        self.mock_dhcp_clients = [
+            {
+                ".id": "*1",
+                "interface": "ether1-gateway",
+                "add-default-route": "yes",
+                "use-peer-dns": "yes",
+                "use-peer-ntp": "yes",
+                "status": "bound",
+                "address": "192.168.1.100/24",
+                "gateway": "192.168.1.1",
+                "disabled": "false",
+                "comment": "WAN DHCP Client ISP",
+            }
+        ]
+        self.mock_dhcp_relays = [
+            {
+                ".id": "*1",
+                "name": "relay-cabang",
+                "interface": "ether3-hotspot",
+                "dhcp-server": "10.10.10.1",
+                "local-address": "0.0.0.0",
+                "disabled": "false",
+            }
         ]
         self.mock_dhcp_leases = [
             {
@@ -1323,7 +1794,7 @@ class MikrotikRestClient:
             ("ntp,info", "time synchronized with id.pool.ntp.org"),
         ]
         logs = []
-        now = time.strftime("%b/%d/%Y %H:%M:%S")
+        now = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         for i, (topics, msg) in enumerate(messages[:limit]):
             logs.append(
                 {

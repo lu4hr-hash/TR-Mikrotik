@@ -474,10 +474,14 @@
                 <div>
                   <h3 class="card-title"><i class="fa-solid fa-terminal text-cyan"></i> MikroTik System Logs</h3>
                   <p class="card-subtitle">Log aktivitas sistem, DHCP, firewall, dan login</p>
+                  <span id="log-clock-status" class="badge-mode hidden" style="margin-top:0.45rem; white-space:normal;"></span>
                 </div>
                 <div class="card-header-actions">
                   <input type="text" id="log-search" class="glass-input-sm" placeholder="Filter log..." oninput="filterLogs(this.value)">
-                  <button class="glass-btn-sm" onclick="fetchLogs()"><i class="fa-solid fa-arrows-rotate"></i></button>
+                  <button class="glass-btn-sm btn-primary" id="btn-sync-clock" onclick="syncRouterClock()" title="Sinkronkan jam router dengan waktu perangkat Anda">
+                    <i class="fa-solid fa-clock"></i> Sinkronkan Jam
+                  </button>
+                  <button class="glass-btn-sm" onclick="fetchLogs()" title="Muat Ulang Log"><i class="fa-solid fa-arrows-rotate"></i></button>
                 </div>
               </div>
               <div class="log-stream-container" id="log-stream-box">
@@ -623,6 +627,69 @@
                     </thead>
                     <tbody id="tbody-config-ip-pools">
                       <tr><td colspan="3" class="text-center text-muted">Memuat...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+            </div>
+
+            <!-- Row 2: DHCP Client & DHCP Relay -->
+            <div class="grid-2col mt-4">
+              <!-- DHCP Client Card -->
+              <div class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h3 class="card-title"><i class="fa-solid fa-plug text-purple"></i> DHCP Client</h3>
+                    <p class="card-subtitle">Permintaan IP otomatis dari router/ISP uplink</p>
+                  </div>
+                  <button class="glass-btn-sm btn-primary" onclick="openModal('modal-add-dhcp-client')">
+                    <i class="fa-solid fa-plus"></i> Tambah Client
+                  </button>
+                </div>
+                <div class="table-responsive">
+                  <table class="glass-table med-table">
+                    <thead>
+                      <tr>
+                        <th>Status</th>
+                        <th>Interface</th>
+                        <th>IP Address</th>
+                        <th>Gateway</th>
+                        <th>Opsi</th>
+                        <th>Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tbody-config-dhcp-clients">
+                      <tr><td colspan="6" class="text-center text-muted">Memuat DHCP Client...</td></tr>
+                    </tbody>
+                  </table>
+                </div>
+              </div>
+
+              <!-- DHCP Relay Card -->
+              <div class="glass-card">
+                <div class="card-header">
+                  <div>
+                    <h3 class="card-title"><i class="fa-solid fa-share-nodes text-amber"></i> DHCP Relay</h3>
+                    <p class="card-subtitle">Teruskan request DHCP client ke server terpusat</p>
+                  </div>
+                  <button class="glass-btn-sm btn-primary" onclick="openModal('modal-add-dhcp-relay')">
+                    <i class="fa-solid fa-plus"></i> Tambah Relay
+                  </button>
+                </div>
+                <div class="table-responsive">
+                  <table class="glass-table med-table">
+                    <thead>
+                      <tr>
+                        <th>Status</th>
+                        <th>Nama</th>
+                        <th>Interface</th>
+                        <th>DHCP Server</th>
+                        <th>Local Address</th>
+                        <th>Aksi</th>
+                      </tr>
+                    </thead>
+                    <tbody id="tbody-config-dhcp-relays">
+                      <tr><td colspan="6" class="text-center text-muted">Memuat DHCP Relay...</td></tr>
                     </tbody>
                   </table>
                 </div>
@@ -1091,7 +1158,8 @@
         </div>
         <div class="form-group">
           <label for="hs-profile">Profile</label>
-          <input type="text" id="hs-profile" class="glass-input" value="default" placeholder="default / 2mbps / unlimited">
+          <input type="text" id="hs-profile" list="hotspot-profile-list" class="glass-input" value="default" placeholder="default / 2mbps / unlimited">
+          <datalist id="hotspot-profile-list"></datalist>
         </div>
         <div class="form-group">
           <label for="hs-comment">Komentar</label>
@@ -1311,7 +1379,7 @@
         </div>
         <div class="form-group">
           <label for="edit-hs-profile">Profile</label>
-          <input type="text" id="edit-hs-profile" class="glass-input" value="default">
+          <input type="text" id="edit-hs-profile" list="hotspot-profile-list" class="glass-input" value="default">
         </div>
         <div class="form-group">
           <label for="edit-hs-comment">Komentar</label>
@@ -1368,7 +1436,7 @@
         </div>
         <div class="form-group">
           <label for="add-dhcp-interface">Interface</label>
-          <input type="text" id="add-dhcp-interface" class="glass-input" placeholder="contoh: ether2-lan" required>
+          <input type="text" id="add-dhcp-interface" list="iface-names-list" class="glass-input" placeholder="contoh: ether2-lan" required>
         </div>
         <div class="form-group">
           <label for="add-dhcp-pool">Address Pool</label>
@@ -1401,7 +1469,7 @@
         </div>
         <div class="form-group">
           <label for="edit-dhcp-interface">Interface</label>
-          <input type="text" id="edit-dhcp-interface" class="glass-input" required>
+          <input type="text" id="edit-dhcp-interface" list="iface-names-list" class="glass-input" required>
         </div>
         <div class="form-group">
           <label for="edit-dhcp-pool">Address Pool</label>
@@ -1480,6 +1548,192 @@
         <div class="modal-footer">
           <button type="button" class="glass-btn btn-secondary" onclick="closeModal('modal-edit-dns-static')">Batal</button>
           <button type="submit" class="glass-btn btn-primary"><i class="fa-solid fa-check"></i> Simpan Record</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Shared Datalist untuk Interface -->
+  <datalist id="iface-names-list"></datalist>
+
+  <!-- Modal: Tambah DHCP Client -->
+  <div id="modal-add-dhcp-client" class="modal-overlay hidden">
+    <div class="glass-card modal-card">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-plus text-purple"></i> Tambah DHCP Client</h3>
+        <button class="btn-close" onclick="closeModal('modal-add-dhcp-client')">&times;</button>
+      </div>
+      <form id="form-add-dhcp-client" class="glass-form" onsubmit="submitAddDhcpClient(event)">
+        <div class="form-group">
+          <label for="add-dhcpc-interface">Interface</label>
+          <input type="text" id="add-dhcpc-interface" list="iface-names-list" class="glass-input" placeholder="contoh: ether1 atau bridge" required>
+        </div>
+        <div class="form-row">
+          <div class="form-group flex-1">
+            <div class="toggle-wrapper">
+              <input type="checkbox" id="add-dhcpc-route" class="toggle-checkbox" checked>
+              <label for="add-dhcpc-route" class="toggle-label">Add Default Route</label>
+            </div>
+          </div>
+          <div class="form-group flex-1">
+            <div class="toggle-wrapper">
+              <input type="checkbox" id="add-dhcpc-dns" class="toggle-checkbox" checked>
+              <label for="add-dhcpc-dns" class="toggle-label">Use Peer DNS</label>
+            </div>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group flex-1">
+            <div class="toggle-wrapper">
+              <input type="checkbox" id="add-dhcpc-ntp" class="toggle-checkbox" checked>
+              <label for="add-dhcpc-ntp" class="toggle-label">Use Peer NTP</label>
+            </div>
+          </div>
+          <div class="form-group flex-1">
+            <div class="toggle-wrapper">
+              <input type="checkbox" id="add-dhcpc-disabled" class="toggle-checkbox">
+              <label for="add-dhcpc-disabled" class="toggle-label">Nonaktifkan (Disabled)</label>
+            </div>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="add-dhcpc-comment">Komentar (Opsional)</label>
+          <input type="text" id="add-dhcpc-comment" class="glass-input" placeholder="contoh: WAN Uplink ISP">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="glass-btn btn-secondary" onclick="closeModal('modal-add-dhcp-client')">Batal</button>
+          <button type="submit" class="glass-btn btn-primary"><i class="fa-solid fa-plus"></i> Tambah Client</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Edit DHCP Client -->
+  <div id="modal-edit-dhcp-client" class="modal-overlay hidden">
+    <div class="glass-card modal-card">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-pen-to-square text-purple"></i> Edit DHCP Client</h3>
+        <button class="btn-close" onclick="closeModal('modal-edit-dhcp-client')">&times;</button>
+      </div>
+      <form id="form-edit-dhcp-client" class="glass-form" onsubmit="submitEditDhcpClient(event)">
+        <input type="hidden" id="edit-dhcpc-id">
+        <div class="form-group">
+          <label for="edit-dhcpc-interface">Interface</label>
+          <input type="text" id="edit-dhcpc-interface" list="iface-names-list" class="glass-input" required>
+        </div>
+        <div class="form-row">
+          <div class="form-group flex-1">
+            <div class="toggle-wrapper">
+              <input type="checkbox" id="edit-dhcpc-route" class="toggle-checkbox" checked>
+              <label for="edit-dhcpc-route" class="toggle-label">Add Default Route</label>
+            </div>
+          </div>
+          <div class="form-group flex-1">
+            <div class="toggle-wrapper">
+              <input type="checkbox" id="edit-dhcpc-dns" class="toggle-checkbox" checked>
+              <label for="edit-dhcpc-dns" class="toggle-label">Use Peer DNS</label>
+            </div>
+          </div>
+        </div>
+        <div class="form-row">
+          <div class="form-group flex-1">
+            <div class="toggle-wrapper">
+              <input type="checkbox" id="edit-dhcpc-ntp" class="toggle-checkbox" checked>
+              <label for="edit-dhcpc-ntp" class="toggle-label">Use Peer NTP</label>
+            </div>
+          </div>
+          <div class="form-group flex-1">
+            <div class="toggle-wrapper">
+              <input type="checkbox" id="edit-dhcpc-disabled" class="toggle-checkbox">
+              <label for="edit-dhcpc-disabled" class="toggle-label">Nonaktifkan (Disabled)</label>
+            </div>
+          </div>
+        </div>
+        <div class="form-group">
+          <label for="edit-dhcpc-comment">Komentar</label>
+          <input type="text" id="edit-dhcpc-comment" class="glass-input">
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="glass-btn btn-secondary" onclick="closeModal('modal-edit-dhcp-client')">Batal</button>
+          <button type="submit" class="glass-btn btn-primary"><i class="fa-solid fa-check"></i> Simpan Perubahan</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Tambah DHCP Relay -->
+  <div id="modal-add-dhcp-relay" class="modal-overlay hidden">
+    <div class="glass-card modal-card">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-plus text-amber"></i> Tambah DHCP Relay</h3>
+        <button class="btn-close" onclick="closeModal('modal-add-dhcp-relay')">&times;</button>
+      </div>
+      <form id="form-add-dhcp-relay" class="glass-form" onsubmit="submitAddDhcpRelay(event)">
+        <div class="form-group">
+          <label for="add-dhcpr-name">Nama Relay</label>
+          <input type="text" id="add-dhcpr-name" class="glass-input" placeholder="contoh: relay-vlan10" required>
+        </div>
+        <div class="form-group">
+          <label for="add-dhcpr-interface">Interface</label>
+          <input type="text" id="add-dhcpr-interface" list="iface-names-list" class="glass-input" placeholder="contoh: ether3-hotspot" required>
+        </div>
+        <div class="form-group">
+          <label for="add-dhcpr-server">DHCP Server Tujuan (IP)</label>
+          <input type="text" id="add-dhcpr-server" class="glass-input" placeholder="contoh: 10.10.10.1" required>
+          <small class="help-text">Pisahkan dengan koma jika lebih dari satu IP server</small>
+        </div>
+        <div class="form-group">
+          <label for="add-dhcpr-local">Local Address (Opsional)</label>
+          <input type="text" id="add-dhcpr-local" class="glass-input" placeholder="0.0.0.0" value="0.0.0.0">
+        </div>
+        <div class="form-group">
+          <div class="toggle-wrapper">
+            <input type="checkbox" id="add-dhcpr-disabled" class="toggle-checkbox">
+            <label for="add-dhcpr-disabled" class="toggle-label">Nonaktifkan (Disabled)</label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="glass-btn btn-secondary" onclick="closeModal('modal-add-dhcp-relay')">Batal</button>
+          <button type="submit" class="glass-btn btn-primary"><i class="fa-solid fa-plus"></i> Tambah Relay</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- Modal: Edit DHCP Relay -->
+  <div id="modal-edit-dhcp-relay" class="modal-overlay hidden">
+    <div class="glass-card modal-card">
+      <div class="modal-header">
+        <h3><i class="fa-solid fa-pen-to-square text-amber"></i> Edit DHCP Relay</h3>
+        <button class="btn-close" onclick="closeModal('modal-edit-dhcp-relay')">&times;</button>
+      </div>
+      <form id="form-edit-dhcp-relay" class="glass-form" onsubmit="submitEditDhcpRelay(event)">
+        <input type="hidden" id="edit-dhcpr-id">
+        <div class="form-group">
+          <label for="edit-dhcpr-name">Nama Relay</label>
+          <input type="text" id="edit-dhcpr-name" class="glass-input" required>
+        </div>
+        <div class="form-group">
+          <label for="edit-dhcpr-interface">Interface</label>
+          <input type="text" id="edit-dhcpr-interface" list="iface-names-list" class="glass-input" required>
+        </div>
+        <div class="form-group">
+          <label for="edit-dhcpr-server">DHCP Server Tujuan (IP)</label>
+          <input type="text" id="edit-dhcpr-server" class="glass-input" required>
+        </div>
+        <div class="form-group">
+          <label for="edit-dhcpr-local">Local Address</label>
+          <input type="text" id="edit-dhcpr-local" class="glass-input" value="0.0.0.0">
+        </div>
+        <div class="form-group">
+          <div class="toggle-wrapper">
+            <input type="checkbox" id="edit-dhcpr-disabled" class="toggle-checkbox">
+            <label for="edit-dhcpr-disabled" class="toggle-label">Nonaktifkan (Disabled)</label>
+          </div>
+        </div>
+        <div class="modal-footer">
+          <button type="button" class="glass-btn btn-secondary" onclick="closeModal('modal-edit-dhcp-relay')">Batal</button>
+          <button type="submit" class="glass-btn btn-primary"><i class="fa-solid fa-check"></i> Simpan Perubahan</button>
         </div>
       </form>
     </div>

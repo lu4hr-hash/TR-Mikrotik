@@ -7,6 +7,7 @@
 import os
 import uuid
 import secrets
+from datetime import datetime
 from functools import wraps
 from flask import Flask, render_template, request, jsonify, session
 from mikrotik_client import MikrotikRestClient
@@ -16,6 +17,16 @@ app.secret_key = os.environ.get("FLASK_SECRET_KEY", secrets.token_hex(24))
 
 # Cache client instances per session
 CLIENTS = {}
+
+
+def _safe_int(val, default: int = 0) -> int:
+    """Konversi aman angka dari JSON RouterOS (mencegah error jika None atau string kosong)."""
+    try:
+        if val is None or str(val).strip() == "":
+            return default
+        return int(float(val))
+    except (TypeError, ValueError):
+        return default
 
 
 def get_client() -> MikrotikRestClient:
@@ -217,14 +228,14 @@ def api_dashboard_summary(client: MikrotikRestClient):
     ip_addresses = client.get_ip_addresses()
     dhcp_leases = client.get_dhcp_leases()
 
-    total_mem = int(resource.get("total-memory", 1))
-    free_mem = int(resource.get("free-memory", 0))
-    used_mem = total_mem - free_mem
+    total_mem = _safe_int(resource.get("total-memory"), 1)
+    free_mem = _safe_int(resource.get("free-memory"), 0)
+    used_mem = max(0, total_mem - free_mem)
     mem_percent = round((used_mem / total_mem) * 100, 1) if total_mem else 0
 
-    total_hdd = int(resource.get("total-hdd-space", 1))
-    free_hdd = int(resource.get("free-hdd-space", 0))
-    used_hdd = total_hdd - free_hdd
+    total_hdd = _safe_int(resource.get("total-hdd-space"), 1)
+    free_hdd = _safe_int(resource.get("free-hdd-space"), 0)
+    used_hdd = max(0, total_hdd - free_hdd)
     hdd_percent = round((used_hdd / total_hdd) * 100, 1) if total_hdd else 0
 
     running_ifaces = sum(1 for i in interfaces if str(i.get("running")).lower() == "true")
@@ -241,9 +252,9 @@ def api_dashboard_summary(client: MikrotikRestClient):
             "serial": routerboard.get("serial-number", "N/A"),
             "uptime": resource.get("uptime", "0s"),
             "cpu_model": resource.get("cpu", "Generic CPU"),
-            "cpu_cores": resource.get("cpu-count", 1),
-            "cpu_freq": resource.get("cpu-frequency", 0),
-            "cpu_load": int(resource.get("cpu-load", 0)),
+            "cpu_cores": _safe_int(resource.get("cpu-count"), 1),
+            "cpu_freq": _safe_int(resource.get("cpu-frequency"), 0),
+            "cpu_load": _safe_int(resource.get("cpu-load"), 0),
             "memory": {
                 "total": total_mem,
                 "free": free_mem,
@@ -278,10 +289,10 @@ def api_monitoring_traffic(client: MikrotikRestClient):
     traffic_data = []
 
     for iface in interfaces:
-        rx_bps = int(iface.get("rx-bps", 0))
-        tx_bps = int(iface.get("tx-bps", 0))
-        rx_byte = int(iface.get("rx-byte", 0))
-        tx_byte = int(iface.get("tx-byte", 0))
+        rx_bps = _safe_int(iface.get("rx-bps"), 0)
+        tx_bps = _safe_int(iface.get("tx-bps"), 0)
+        rx_byte = _safe_int(iface.get("rx-byte"), 0)
+        tx_byte = _safe_int(iface.get("tx-byte"), 0)
         traffic_data.append(
             {
                 "id": iface.get(".id"),
@@ -305,15 +316,15 @@ def api_monitoring_traffic(client: MikrotikRestClient):
 @require_auth
 def api_monitoring_resources(client: MikrotikRestClient):
     res = client.get_resource()
-    total_mem = int(res.get("total-memory", 1))
-    free_mem = int(res.get("free-memory", 0))
-    used_mem = total_mem - free_mem
+    total_mem = _safe_int(res.get("total-memory"), 1)
+    free_mem = _safe_int(res.get("free-memory"), 0)
+    used_mem = max(0, total_mem - free_mem)
     mem_percent = round((used_mem / total_mem) * 100, 1) if total_mem else 0
 
     return jsonify(
         {
             "success": True,
-            "cpu_load": int(res.get("cpu-load", 0)),
+            "cpu_load": _safe_int(res.get("cpu-load"), 0),
             "uptime": res.get("uptime", "0s"),
             "memory_percent": mem_percent,
             "memory_used": used_mem,
@@ -334,9 +345,16 @@ def api_monitoring_connections(client: MikrotikRestClient):
 @app.route("/api/monitoring/logs", methods=["GET"])
 @require_auth
 def api_monitoring_logs(client: MikrotikRestClient):
-    limit = int(request.args.get("limit", 50))
-    logs = client.get_logs(limit=limit)
-    return jsonify({"success": True, "count": len(logs), "logs": logs})
+    limit = _safe_int(request.args.get("limit"), 50) or 50
+    client_time = request.args.get("client_time", "").strip() or None
+    result = client.get_synced_logs(limit=limit, client_now_iso=client_time)
+    logs = result.get("logs", [])
+    return jsonify({
+        "success": True,
+        "count": len(logs),
+        "logs": logs,
+        "clock": result.get("clock", {}),
+    })
 
 
 # ==================== CONFIGURATION & CRUD FEATURES ====================
@@ -507,6 +525,156 @@ def api_update_dhcp_server(client: MikrotikRestClient, server_id: str):
 @require_auth
 def api_delete_dhcp_server(client: MikrotikRestClient, server_id: str):
     res = client.delete_dhcp_server(server_id)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+# 3B. DHCP CLIENTS CRUD
+@app.route("/api/ip/dhcp-clients", methods=["GET"])
+@require_auth
+def api_get_dhcp_clients(client: MikrotikRestClient):
+    clients = client.get_dhcp_clients()
+    return jsonify({"success": True, "clients": clients})
+
+
+@app.route("/api/ip/dhcp-clients", methods=["POST"])
+@require_auth
+def api_add_dhcp_client(client: MikrotikRestClient):
+    data = request.get_json() or {}
+    interface = data.get("interface", "").strip()
+    if not interface:
+        return jsonify({"success": False, "error": "Interface wajib diisi"}), 400
+
+    res = client.add_dhcp_client(
+        interface=interface,
+        add_default_route=bool(data.get("add_default_route", True)),
+        use_peer_dns=bool(data.get("use_peer_dns", True)),
+        use_peer_ntp=bool(data.get("use_peer_ntp", True)),
+        disabled=bool(data.get("disabled", False)),
+        comment=data.get("comment", "").strip(),
+    )
+    status_code = 201 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+@app.route("/api/ip/dhcp-clients/<path:client_id>", methods=["GET"])
+@require_auth
+def api_get_single_dhcp_client(client: MikrotikRestClient, client_id: str):
+    clients = client.get_dhcp_clients()
+    matched = next((c for c in clients if str(c.get(".id")) == str(client_id)), None)
+    if matched:
+        return jsonify({"success": True, "client": matched})
+    return jsonify({"success": False, "error": "DHCP Client tidak ditemukan"}), 404
+
+
+@app.route("/api/ip/dhcp-clients/<path:client_id>", methods=["PATCH", "PUT"])
+@app.route("/api/ip/dhcp-clients/<path:client_id>/update", methods=["POST"])
+@require_auth
+def api_update_dhcp_client(client: MikrotikRestClient, client_id: str):
+    data = request.get_json() or {}
+    interface = data.get("interface", "").strip()
+    if not interface:
+        return jsonify({"success": False, "error": "Interface wajib diisi"}), 400
+
+    res = client.update_dhcp_client(
+        client_id=client_id,
+        interface=interface,
+        add_default_route=bool(data.get("add_default_route", True)) if "add_default_route" in data else None,
+        use_peer_dns=bool(data.get("use_peer_dns", True)) if "use_peer_dns" in data else None,
+        use_peer_ntp=bool(data.get("use_peer_ntp", True)) if "use_peer_ntp" in data else None,
+        disabled=bool(data.get("disabled", False)) if "disabled" in data else None,
+        comment=data.get("comment", "").strip() if "comment" in data else None,
+    )
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+@app.route("/api/ip/dhcp-clients/<path:client_id>", methods=["DELETE"])
+@require_auth
+def api_delete_dhcp_client(client: MikrotikRestClient, client_id: str):
+    res = client.delete_dhcp_client(client_id)
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+# 3C. DHCP RELAYS CRUD
+@app.route("/api/ip/dhcp-relays", methods=["GET"])
+@require_auth
+def api_get_dhcp_relays(client: MikrotikRestClient):
+    relays = client.get_dhcp_relays()
+    return jsonify({"success": True, "relays": relays})
+
+
+@app.route("/api/ip/dhcp-relays", methods=["POST"])
+@require_auth
+def api_add_dhcp_relay(client: MikrotikRestClient):
+    data = request.get_json() or {}
+    name = data.get("name", "").strip()
+    interface = data.get("interface", "").strip()
+    dhcp_server = data.get("dhcp_server", "").strip()
+    local_address = data.get("local_address", "0.0.0.0").strip()
+    disabled = bool(data.get("disabled", False))
+
+    if not name or not interface or not dhcp_server:
+        return (
+            jsonify({"success": False, "error": "Nama, Interface, dan IP DHCP Server tujuan wajib diisi"}),
+            400,
+        )
+
+    res = client.add_dhcp_relay(
+        name=name,
+        interface=interface,
+        dhcp_server=dhcp_server,
+        local_address=local_address or "0.0.0.0",
+        disabled=disabled,
+    )
+    status_code = 201 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+@app.route("/api/ip/dhcp-relays/<path:relay_id>", methods=["GET"])
+@require_auth
+def api_get_single_dhcp_relay(client: MikrotikRestClient, relay_id: str):
+    relays = client.get_dhcp_relays()
+    matched = next((r for r in relays if str(r.get(".id")) == str(relay_id)), None)
+    if matched:
+        return jsonify({"success": True, "relay": matched})
+    return jsonify({"success": False, "error": "DHCP Relay tidak ditemukan"}), 404
+
+
+@app.route("/api/ip/dhcp-relays/<path:relay_id>", methods=["PATCH", "PUT"])
+@app.route("/api/ip/dhcp-relays/<path:relay_id>/update", methods=["POST"])
+@require_auth
+def api_update_dhcp_relay(client: MikrotikRestClient, relay_id: str):
+    data = request.get_json() or {}
+    name = data.get("name", "").strip()
+    interface = data.get("interface", "").strip()
+    dhcp_server = data.get("dhcp_server", "").strip()
+    local_address = data.get("local_address", "0.0.0.0").strip()
+    disabled = bool(data.get("disabled", False)) if "disabled" in data else None
+
+    if not name or not interface or not dhcp_server:
+        return (
+            jsonify({"success": False, "error": "Nama, Interface, dan IP DHCP Server tujuan wajib diisi"}),
+            400,
+        )
+
+    res = client.update_dhcp_relay(
+        relay_id=relay_id,
+        name=name,
+        interface=interface,
+        dhcp_server=dhcp_server,
+        local_address=local_address or "0.0.0.0",
+        disabled=disabled,
+    )
+    status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+@app.route("/api/ip/dhcp-relays/<path:relay_id>", methods=["DELETE"])
+@require_auth
+def api_delete_dhcp_relay(client: MikrotikRestClient, relay_id: str):
+    res = client.delete_dhcp_relay(relay_id)
     status_code = 200 if res.get("success") else 400
     return jsonify(res), status_code
 
@@ -910,7 +1078,35 @@ def api_set_identity(client: MikrotikRestClient):
     res = client.set_identity(name)
     if res.get("success") and "mikrotik" in session:
         session["mikrotik"]["identity"] = name
+        session.modified = True
     status_code = 200 if res.get("success") else 400
+    return jsonify(res), status_code
+
+
+@app.route("/api/system/clock", methods=["GET"])
+@require_auth
+def api_get_clock(client: MikrotikRestClient):
+    clock = client.get_clock()
+    return jsonify({"success": True, "clock": clock})
+
+
+@app.route("/api/system/clock/sync", methods=["POST"])
+@require_auth
+def api_sync_clock(client: MikrotikRestClient):
+    data = request.get_json(silent=True) or {}
+    now = datetime.now()
+    date_str = str(data.get("date") or now.strftime("%Y-%m-%d")).strip()
+    time_str = str(data.get("time") or now.strftime("%H:%M:%S")).strip()
+    timezone_name = str(data.get("timezone") or "Asia/Jakarta").strip()
+
+    res = client.set_clock(date_str, time_str, timezone_name)
+    status_code = 200 if res.get("success") else 400
+    if res.get("success"):
+        return jsonify({
+            "success": True,
+            "message": f"Jam router berhasil disinkronkan ke {date_str} {time_str}",
+            "clock": client.get_clock(),
+        }), 200
     return jsonify(res), status_code
 
 

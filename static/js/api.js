@@ -71,7 +71,10 @@ const API = {
   },
 
   getLogs(limit = 50) {
-    return this.request(`/api/monitoring/logs?limit=${limit}`);
+    const now = new Date();
+    const pad = (n) => String(n).padStart(2, '0');
+    const localTs = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())} ${pad(now.getHours())}:${pad(now.getMinutes())}:${pad(now.getSeconds())}`;
+    return this.request(`/api/monitoring/logs?limit=${limit}&client_time=${encodeURIComponent(localTs)}`);
   },
 
   // ==================== INTERFACES ====================
@@ -151,6 +154,64 @@ const API = {
 
   deleteDhcpServer(id) {
     return this.request(`/api/ip/dhcp-servers/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    });
+  },
+
+  // ==================== DHCP CLIENTS ====================
+  getDhcpClients() {
+    return this.request('/api/ip/dhcp-clients');
+  },
+
+  getDhcpClient(id) {
+    return this.request(`/api/ip/dhcp-clients/${encodeURIComponent(id)}`);
+  },
+
+  addDhcpClient(payload) {
+    return this.request('/api/ip/dhcp-clients', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  updateDhcpClient(id, payload) {
+    return this.request(`/api/ip/dhcp-clients/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  deleteDhcpClient(id) {
+    return this.request(`/api/ip/dhcp-clients/${encodeURIComponent(id)}`, {
+      method: 'DELETE'
+    });
+  },
+
+  // ==================== DHCP RELAYS ====================
+  getDhcpRelays() {
+    return this.request('/api/ip/dhcp-relays');
+  },
+
+  getDhcpRelay(id) {
+    return this.request(`/api/ip/dhcp-relays/${encodeURIComponent(id)}`);
+  },
+
+  addDhcpRelay(payload) {
+    return this.request('/api/ip/dhcp-relays', {
+      method: 'POST',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  updateDhcpRelay(id, payload) {
+    return this.request(`/api/ip/dhcp-relays/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload)
+    });
+  },
+
+  deleteDhcpRelay(id) {
+    return this.request(`/api/ip/dhcp-relays/${encodeURIComponent(id)}`, {
       method: 'DELETE'
     });
   },
@@ -350,6 +411,17 @@ const API = {
     return this.request('/api/system/identity', {
       method: 'POST',
       body: JSON.stringify({ name })
+    });
+  },
+
+  getClock() {
+    return this.request('/api/system/clock');
+  },
+
+  syncClock(payload) {
+    return this.request('/api/system/clock/sync', {
+      method: 'POST',
+      body: JSON.stringify(payload || {})
     });
   },
 

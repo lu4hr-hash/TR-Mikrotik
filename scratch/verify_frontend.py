@@ -48,14 +48,19 @@ missing_handlers = handlers - js_defs
 assert not missing_handlers, f"Event handlers in index.html missing in app.js: {missing_handlers}"
 print(f"[OK] All {len(handlers)} event handlers in index.html exist in app.js")
 
-# 3. Verify live Flask HTTP responses
-for path in ["/", "/static/css/style.css", "/static/js/app.js", "/static/js/api.js"]:
-    with urllib.request.urlopen(f"http://127.0.0.1:5000{path}", timeout=5) as resp:
-        assert resp.status == 200, f"HTTP {resp.status} on {path}"
-        body = resp.read().decode("utf-8")
-        assert len(body) > 100
-        if path == "/static/css/style.css":
-            assert "wide-table" in body and "flex-direction: column" in body
-        print(f"[OK] HTTP 200 {path} ({len(body)} bytes)")
+import sys
+sys.path.insert(0, str(BASE))
+from app import app
 
-print("ALL FRONTEND INTEGRITY & LIVE SERVER CHECKS PASSED!")
+# 3. Verify Flask HTTP responses via test client
+client = app.test_client()
+for path in ["/", "/static/css/style.css", "/static/js/app.js", "/static/js/api.js"]:
+    resp = client.get(path)
+    assert resp.status_code == 200, f"HTTP {resp.status_code} on {path}"
+    body = resp.get_data(as_text=True)
+    assert len(body) > 100
+    if path == "/static/css/style.css":
+        assert "wide-table" in body and "flex-direction: column" in body
+    print(f"[OK] HTTP 200 {path} ({len(body)} bytes)")
+
+print("ALL FRONTEND INTEGRITY & SERVER ASSET CHECKS PASSED!")
